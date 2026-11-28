@@ -1,59 +1,19 @@
-# ---- Secrets — NEVER commit these ----
+# secrets / env
 .env
-.env.*
-!.env.example
-final.env
-*.key
-*.pem
+.env.local
 
-# ---- Python ----
-__pycache__/
-*.py[cod]
-*$py.class
-*.egg-info/
-.eggs/
-build/
-dist/
+# python
 .venv/
-venv/
-env/
-ENV/
-
-# ---- Tooling / IDE ----
-.claude/
-.vscode/
-.idea/
-*.swp
-.DS_Store
-Thumbs.db
-
-# ---- Runtime ----
-*.log
-instance/
+__pycache__/
 .pytest_cache/
-.mypy_cache/
-.ruff_cache/
 
-# Context-pack / playbook CONTENT holds real business PII (tenants, family,
-# banks) — keep local only, like .env. Load into the DB with load_packs.py.
-HERMES_CONTEXT_PACKS.md
-HERMES_PLAYBOOKS.md
-blank_bills_backup_*.json
+# node / next
+node_modules/
+.next/
 
-# Local backups and script output (may hold PII) — never commit
-backups/
-scripts/output/
+# runtime data & logs
+backend/data/
+*.log
 
-# Local demo recordings and generated data
-demo-video/takes/
-demo-video/chrome-profile/
-demo-video/*.mp4
-demo-video/*.mkv
-videos/work-report-demo/renders/
-graphify-out/
-
-# Generated work artifacts and demo screenshots
-videos/work-report-demo/.hyperframes/
-videos/work-report-demo/.work/
-demo-video/_rec_probe/
-demo-video/shots/
+# IDE
+.idea/

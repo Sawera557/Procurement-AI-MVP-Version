@@ -1,0 +1,492 @@
+"use strict";
+/* GMT Procurement AI dashboard - vanilla JS, served by FastAPI at "/". API is same-origin under /api. */
+const $ = (s, e = document) => e.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const tok = { get api() { return localStorage.gmt_api || ""; }, get legal() { return localStorage.gmt_legal || ""; } };
+const STAGES = [["requirements", "Requirements"], ["vendor_discovery", "Vendor discovery"], ["evaluation", "Evaluation"], ["outreach", "Outreach"], ["monitoring", "Monitoring"], ["selection", "Selection"], ["contract", "Contract & legal"], ["closed", "Closed"]];
+const TABS = ["Overview", "Chat", "Documents", "Requirements", "Vendors", "Outreach", "Responses", "Compare", "Contracts", "Audit"];
+const MAIN = ["Overview", "Chat", "Vendors", "Compare", "Contracts"];
+const LABEL = { Overview: "Next step", Compare: "Compare quotes", Contracts: "Contract", Responses: "Vendor replies", Audit: "History" };
+const money = (n, c) => (n == null ? "n/a" : `${c || ""} ${Number(n).toLocaleString(undefined, { maximumFractionDigits: 0 })}`.trim());
+const when = (s) => (s ? new Date(s).toLocaleString() : "");
+const tone = (s) => ({ sent: "ok", approved: "ok", responded: "ok", selected: "ok", failed: "bad", rejected: "bad", draft: "warn", pending: "warn", candidate: "gray", high: "bad", medium: "warn", low: "gray" }[s] || "");
+const badge = (t, c) => `<span class="badge ${c ?? tone(t)}">${esc(t)}</span>`;
+const banner = (t, c = "info") => `<div class="banner ${c}">${t}</div>`;
+
+const FIELD = { name: "Project name", manager_email: "Email", by: "Name", body: "Message" };
+function niceError(d) {  // FastAPI validation lists -> one readable sentence
+  if (typeof d === "string") return d;
+  if (Array.isArray(d)) return d.map((e) => { const f = FIELD[(e.loc || []).slice(-1)[0]] || "A field"; return e.type === "string_too_short" || e.type === "missing" ? `${f} is required.` : `${f}: ${e.msg}`; }).join(" ");
+  return "Something went wrong, please try again.";
+}
+async function api(path, method = "GET", body, extra = {}) {
+  const h = { ...extra };
+  if (tok.api) h.Authorization = "Bearer " + tok.api;
+  if (body !== undefined) h["Content-Type"] = "application/json";
+  const r = await fetch("/api" + path, { method, headers: h, body: body !== undefined ? JSON.stringify(body) : undefined });
+  if (!r.ok) {
+    let m = r.statusText;
+    try { const j = await r.json(); m = niceError(j.detail ?? j); } catch (e) {}
+    throw new Error(m);
+  }
+  return r.json();
+}
+async function upload(path, file, fields = {}) {
+  const fd = new FormData(); fd.append("file", file);
+  Object.entries(fields).forEach(([k, v]) => fd.append(k, v));
+  const h = tok.api ? { Authorization: "Bearer " + tok.api } : {};
+  const r = await fetch("/api" + path, { method: "POST", headers: h, body: fd });
+  if (!r.ok) { let m = r.statusText; try { m = niceError((await r.json()).detail); } catch (e) {} throw new Error(m); }
+  return r.json();
+}
+
+const S = { pid: null, tab: "Overview", msg: null, tmp: {}, busy: false };
+const flash = (text, c = "info") => { const m = (S.msg = { text, c }); render(true); setTimeout(() => { if (S.msg === m) { S.msg = null; render(false); } }, 9000); };
+const dropzone = (id, label) => `<div class="dz" data-drop="${id}"><strong>${label}</strong></div>`;
+const val = (id) => ($("#" + id) ? $("#" + id).value : "");
+const chk = (id) => !!($("#" + id) && $("#" + id).checked);
+
+/* ------------------------------------------------------------------ routing */
+const TAB = {};
+const STEPS = [
+  { stage: "requirements", label: "Understand what you need", sub: "Read your documents", tabs: ["Documents", "Requirements"] },
+  { stage: "vendor_discovery", label: "Find suppliers", sub: "Your list or my search", tabs: ["Vendors"] },
+  { stage: "evaluation", label: "Rank suppliers", sub: "Cost, delivery, reputation", tabs: ["Vendors"] },
+  { stage: "outreach", label: "Contact suppliers", sub: "You approve every email", tabs: ["Review", "Outreach"] },
+  { stage: "monitoring", label: "Collect quotes", sub: "I watch the replies", tabs: ["Responses", "Vendors"] },
+  { stage: "selection", label: "You choose", sub: "Side-by-side comparison", tabs: ["Compare"] },
+  { stage: "contract", label: "Contract & legal", sub: "Checked, then legal decides", tabs: ["Contracts", "Compare"] },
+  { stage: "closed", label: "Done", sub: "Everything on record", tabs: ["Audit"] },
+];
+const TABLABEL = { Documents: "Documents", Requirements: "Requirements", Vendors: "Suppliers", Review: "Review & approve", Outreach: "Emails", Responses: "Replies", Compare: "Compare quotes", Contracts: "Contract", Audit: "History" };
+const DRAWER_TABS = Object.keys(TABLABEL);
+
+function route() {
+  const m = location.hash.match(/^#\/p\/(\d+)/);
+  S.pid = m ? Number(m[1]) : null;
+  S.msg = null; S.tmp = {}; S.drawer = null; S.guideKey = undefined;
+  if (V.on) stopVoice();
+  render(true);
+}
+window.addEventListener("hashchange", route);
+
+/* ------------------------------------------------------------------ rendering */
+let rendering = false;
+async function render(force) {
+  const ae = document.activeElement;
+  if (!force && ae && /INPUT|TEXTAREA|SELECT/.test(ae.tagName)) return; // never clobber typing
+  if (rendering) return;
+  rendering = true;
+  try {
+    const html = S.pid ? await projectPage() : await homePage();
+    const sc = window.scrollY, ds = ($(".drawer-body") || {}).scrollTop || 0;
+    $("#app").className = S.pid ? "shell" : "wrap";
+    $("#app").innerHTML = html;
+    window.scrollTo(0, sc);
+    const c = $(".chat"); if (c) c.scrollTop = c.scrollHeight;
+    const db = $(".drawer-body"); if (db) db.scrollTop = ds;
+    if (S.pid && S.guide) voiceAutoAdvance(S.guide);
+  } catch (e) {
+    $("#app").className = "wrap";
+    $("#app").innerHTML = banner("Error: " + esc(e.message), "err");
+  } finally { rendering = false; }
+}
+setInterval(() => render(false), 5000);
+
+async function homePage() {
+  const [projects, health] = await Promise.all([api("/projects"), api("/health")]);
+  const ents = Object.entries(health.integrations), live = ents.filter(([, v]) => v).length;
+  const integ = ents.map(([k, v]) => badge(`${k.replace("_", " ")}: ${v ? "live" : "off"}`, v ? "ok" : "gray")).join(" ");
+  return `<div class="home">
+  <div class="row topbar"><div class="brand"><span class="logo">P</span><strong>Procure</strong></div><span class="right"></span>${micTop()}</div>
+  ${S.msg ? banner(esc(S.msg.text), S.msg.c) : ""}
+  <div class="card hero-lg"><h1>What would you like to buy?</h1>
+    <div class="row"><input id="np-name" style="flex:1" placeholder="e.g. Industrial pumps for the new unit"><button class="lg" data-a="createProject">Get started</button></div>
+</div>
+  ${projects.length ? `<h3 class="sect">Your purchases</h3><div class="plist">${projects.map((p) => { const i = Math.max(0, STEPS.findIndex((s) => s.stage === p.stage)); return `<a class="pcard" href="#/p/${p.id}">
+    <div class="row"><strong>${esc(p.name)}</strong>${p.pending_approvals ? badge("needs you", "warn") : p.stage === "closed" ? badge("done", "ok") : ""}</div>
+    <div class="small muted">${esc(p.status)}</div><div class="bar" style="margin-top:8px"><div style="width:${Math.round(((i + 1) / STEPS.length) * 100)}%"></div></div>
+    <div class="small muted" style="margin-top:4px">Step ${i + 1} of ${STEPS.length}: ${esc(STEPS[i].label)}</div></a>`; }).join("")}</div>` : ""}
+  <details class="foot"><summary>Connections (${live} of ${ents.length} live)</summary><div class="pill-row" style="margin-top:8px">${integ}</div>
+  <button class="ghost sm" data-a="tokens">Access tokens</button></details></div>`;
+}
+
+const micTop = () => `<button class="mic-top ${V.on ? "on" : ""}" data-a="voice" title="${V.supported ? "Talk to Procure" : "Voice needs Chrome or Edge"}"><span class="mi">🎙</span><span>${V.on ? (V.speaking ? "Speaking" : V.busy ? "Thinking" : V.listening ? "Listening" : "Voice on") : "Talk"}</span></button>`;
+
+function humanize(a) {
+  const m = { project_created: "Project started", document_uploaded: "Document added", requirements_extracted: "Requirements read", vendors_discovered: "Suppliers found", vendor_list_imported: "Supplier list imported",
+    email_sent: "Email sent to a supplier", outreach_drafted: "Supplier emails drafted", approval_requested: "Asked for your decision", approval_decided: "Decision recorded", contract_analyzed: "Contract checked",
+    manager_notified: "Emailed you an update", owner_notified: "Emailed you an update", vendor_response_extracted: "Quote received and read", contract_sent_to_legal: "Review sent to legal" };
+  return m[a.action] || a.action.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase());
+}
+
+async function projectPage() {
+  const [p, g, vs, resp, aud, chatMsgs, emails] = await Promise.all([api(`/projects/${S.pid}`), api(`/projects/${S.pid}/guide`), api(`/projects/${S.pid}/vendors`),
+    api(`/projects/${S.pid}/responses`), api(`/projects/${S.pid}/audit?limit=40`), api(`/projects/${S.pid}/chat`), api(`/projects/${S.pid}/emails`)]);
+  S.p = p; S.guide = g;
+  const cur = Math.max(0, STEPS.findIndex((s) => s.stage === p.stage));
+  const closed = p.stage === "closed";
+  const pend = p.pending_approvals;
+  const sent = emails.filter((e) => e.status === "sent").length;
+  const drawer = S.drawer ? await TAB[S.drawer](p) : "";
+  const tabsFor = (STEPS.find((s) => s.tabs.includes(S.drawer)) || {}).tabs || DRAWER_TABS;
+  const activity = aud.filter((a) => !["chat_message", "settings_updated"].includes(a.action)).slice(0, 5);
+  const dz = g.stage === "requirements" && !g.key ? ["docs", "Drop your spec here"] : g.key === "vendor_source" ? ["vendors", "Drop a supplier list"] : p.stage === "contract" && !g.key ? ["contract", "Drop the contract here"] : null;
+  const extra = { requirements_confirmation: ["Requirements", "Review the requirements"], outreach_batch: ["Review", "Look at the emails first"], vendor_selection: ["Compare", "Open the comparison"], contract_send: ["Contracts", "See what I found"] };
+  const act = pend.find((a) => extra[a.type]);
+  const other = pend.filter((a) => !["requirements_confirmation", "vendor_source", "outreach_batch", "vendor_selection", "contract_send", "legal_review"].includes(a.type));
+
+  const popup = (S.popKey === g.key + g.stage + pend.length) || (!g.options.length && !g.tip && !act) ? "" : `<div class="pop"><div class="pop-tip">${esc(g.tip || "")}</div><div class="pop-btns">
+      ${g.options.map((o) => `<button class="chipbtn" data-a="say" data-say="${esc(o.say)}">${esc(o.label)}</button>`).join("")}
+      ${act ? `<button class="chipbtn ghost2" data-a="tab" data-t="${extra[act.type][0]}">${extra[act.type][1]}</button>` : ""}</div>
+      <button class="pop-x" data-a="popClose" aria-label="Dismiss">✕</button></div>`;
+  return `
+  <aside class="rail">
+    <a class="brand" href="#/"><span class="logo">P</span><div><strong>Procure</strong><div class="small muted">AI procurement employee</div></div></a>
+    <div class="me"><div class="avatar"><span class="dot ${pend.length ? "wait" : closed ? "done" : "work"}"></span>P</div>
+      <div><div class="small muted">${pend.length ? "Waiting for you" : closed ? "Finished" : "Working on it"}</div><div class="me-status">${esc(p.status)}</div></div></div>
+    <div class="steps">${STEPS.map((s, i) => { const st = closed || i < cur ? "done" : i === cur ? "cur" : "todo"; return `<button class="step ${st}" data-a="openStep" data-i="${i}">
+      <span class="ico">${st === "done" ? "✓" : i + 1}</span><span><span class="sl">${s.label}</span></span></button>`; }).join("")}</div>
+    <div class="rail-foot"><button class="linkbtn" data-a="tab" data-t="Audit">History</button><button class="linkbtn" data-a="tokens">Access</button></div>
+  </aside>
+
+  <main class="center">
+    <div class="topline"><a href="#/" class="back">← All purchases</a><span class="right"></span>${micTop()}</div>
+    <h1 class="ptitle">${esc(p.name)}</h1>
+    ${S.msg ? banner(esc(S.msg.text), S.msg.c) : ""}
+    ${p.legal_act_status === "unconfirmed" && p.legal_act_gate ? banner("Legal must confirm the Procurement Act 2023 applies before suppliers can be contacted.", "warn") : ""}
+    <div class="card hero2">
+      <div class="small eyebrow">${pend.length ? "I need your decision" : closed ? "Complete" : "Right now"} · Step ${cur + 1} of ${STEPS.length}</div>
+      <h2 class="hq">${esc(g.title || p.status)}</h2>
+      <p class="say">${esc(g.say)}</p>
+      ${dz ? dropzone(dz[0], dz[1]) : ""}
+      ${p.final_status ? banner(esc(p.final_status), "ok") : ""}
+    </div>
+    ${other.map((a) => approvalCard(a, p)).join("")}
+    <div class="chips"><div class="chip"><b>${vs.length}</b><span>suppliers</span></div><div class="chip"><b>${sent}</b><span>emails sent</span></div><div class="chip"><b>${resp.length}</b><span>quotes in</span></div>
+      </div>
+    ${popup}
+  </main>
+
+  <aside class="assist">
+    <div class="a-head"><div class="avatar sm">P</div><div><strong>Procure</strong><div class="small muted">Chat</div></div></div>
+    <div class="chat">${chatMsgs.map((m) => `<div class="msg ${m.role}">${esc(m.content)}</div>`).join("")}</div>
+    <div class="a-in"><input id="chat-in" placeholder="Type to Procure…"><button data-a="chat">Send</button></div>
+  </aside>
+
+  ${S.drawer ? `<div class="scrim" data-a="closeDrawer"></div><section class="drawer"><div class="drawer-head"><h2>${esc(TABLABEL[S.drawer])}</h2>
+    <div class="dtabs">${tabsFor.map((t) => `<button class="${t === S.drawer ? "on" : ""}" data-a="tab" data-t="${t}">${TABLABEL[t]}</button>`).join("")}</div>
+    <button class="x" data-a="closeDrawer" aria-label="Close">✕</button></div><div class="drawer-body">${drawer}</div></section>` : ""}`;
+}
+
+TAB.Review = async (p) => {
+  const ap = await api(`/projects/${p.id}/approvals`);
+  const pend = ap.filter((a) => a.status === "pending");
+  return pend.length ? pend.map((a) => approvalCard(a, p)).join("") : '<div class="card"><p class="muted">Nothing is waiting for your approval right now.</p></div>';
+};
+
+/* ------------------------------------------------------------------ voice mode (browser speech; the brain is the chat / Gemini) */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const V = { on: false, listening: false, speaking: false, busy: false, rec: null, supported: !!(SR && window.speechSynthesis) };
+function micLabel() {
+  document.querySelectorAll(".mic-top").forEach((b) => { b.classList.toggle("on", V.on); const l = b.lastElementChild; if (l) l.textContent = V.on ? (V.speaking ? "Speaking" : V.busy ? "Thinking" : V.listening ? "Listening" : "Voice on") : "Talk"; });
+}
+const plain = (t) => String(t).replace(/_/g, " ").replace(/[`*#]/g, "").replace(/\s+/g, " ").trim();
+function speak(text, then) {
+  if (!window.speechSynthesis) { then && then(); return; }
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(plain(text)); u.rate = 1.02;
+  const vs = speechSynthesis.getVoices();
+  const v = vs.find((x) => /^en[-_](US|GB)/i.test(x.lang) && /natural|google|samantha|aria|jenny/i.test(x.name)) || vs.find((x) => /^en/i.test(x.lang));
+  if (v) u.voice = v;
+  V.speaking = true; micLabel();
+  u.onend = u.onerror = () => { V.speaking = false; micLabel(); then && then(); };
+  speechSynthesis.speak(u);
+}
+function listen() {
+  if (!V.on || V.speaking || V.busy || !SR) return;
+  try { V.rec && V.rec.abort(); } catch (e) {}
+  const r = (V.rec = new SR()); r.lang = "en-US"; r.interimResults = false; r.maxAlternatives = 1;
+  r.onstart = () => { V.listening = true; micLabel(); };
+  r.onresult = (e) => { const t = e.results[0][0].transcript; V.listening = false; sendVoice(t); };
+  r.onerror = (e) => { V.listening = false; if (e.error === "not-allowed" || e.error === "service-not-allowed") { V.on = false; flash("Please allow the microphone to use voice mode.", "warn"); } };
+  r.onend = () => { V.listening = false; micLabel(); if (V.on && !V.busy && !V.speaking) setTimeout(listen, 400); };
+  try { r.start(); } catch (e) {}
+}
+async function sendVoice(t) {
+  V.busy = true;
+  try {
+    const r = await api(`/projects/${S.pid}/chat`, "POST", { message: t, voice: true });
+    speak(r.reply, () => { V.busy = false; listen(); });  // talk first; refresh the screen alongside
+    render(true).then(() => { if (S.guide) S.guideKey = S.guide.key + S.guide.stage; });
+  } catch (e) { V.busy = false; speak("Sorry, something went wrong. " + e.message, listen); }
+}
+function startVoice() {
+  if (!V.supported) { flash("Voice needs Chrome or Edge. You can still type to me.", "warn"); return; }
+  V.on = true; render(true);
+  S.guideKey = S.guide ? S.guide.key + S.guide.stage : undefined;
+  speak("Hi, I'm Procure. I'll walk you through this. " + (S.guide ? S.guide.say : ""), listen);
+}
+function stopVoice() { V.on = false; micLabel(); V.busy = false; V.speaking = false; try { V.rec && V.rec.abort(); } catch (e) {} if (window.speechSynthesis) speechSynthesis.cancel(); }
+function voiceAutoAdvance(g) {  // a new question arrived (e.g. emails drafted): ask it out loud
+  const k = g.key + g.stage;
+  if (S.guideKey === undefined) { S.guideKey = k; return; }
+  if (V.on && !V.busy && !V.speaking && k !== S.guideKey && g.say) { S.guideKey = k; try { V.rec && V.rec.abort(); } catch (e) {} speak(g.say, listen); }
+  else if (!V.on) S.guideKey = k;
+}
+
+/* ------------------------------------------------------------------ tabs */
+function approvalCard(a, p) {
+  let b = "";
+  const t = a.type;
+  if (t === "requirements_confirmation") b = `<p class="muted">I extracted the requirements from your documents. Confirm which are non-negotiable, whether an NDA is required, and what may be shared with vendors.</p>
+    ${p.open_questions.length ? `<ul class="tight">${p.open_questions.map((q) => `<li>${esc(q)}</li>`).join("")}</ul>` : ""}<button data-a="tab" data-t="Requirements">Review &amp; confirm</button>`;
+  else if (t === "vendor_source") b = `<p class="muted">Do you have an existing vendor list? Upload it (CSV / Excel / Google Sheet), otherwise I can discover vendors with Google Search &amp; Maps and enrich contacts with Apollo.</p>
+    <div class="row"><button data-a="tab" data-t="Vendors">Upload my vendor list</button><button class="ghost" data-a="discover">No list, discover vendors</button></div>`;
+  else if (["outreach_batch", "negotiation", "meeting"].includes(t)) b = `<p class="muted">Review each email. Untick any you do not want sent; edit if needed. Documents are shared via restricted Google Drive links. Nothing leaves until you approve.</p>
+    ${(a.emails || []).map((e) => { const ed = e.status === "draft" ? "" : "disabled"; return `<div class="email"><div class="row">
+      <input type="checkbox" id="pick-${a.id}-${e.id}" ${e.to_email && !ed ? "checked" : ""} ${ed}> <strong>${esc(e.vendor_name)}</strong>${badge(e.kind, "")}${e.to_email ? "" : badge("no recipient", "bad")}</div>
+      <div class="col" style="margin-top:6px"><input id="to-${e.id}" value="${esc(e.to_email)}" placeholder="recipient email" ${ed}><input id="sub-${e.id}" value="${esc(e.subject)}" ${ed}>
+      <textarea id="body-${e.id}" style="min-height:150px" ${ed}>${esc(e.body)}</textarea>${e.doc_ids.length ? `<span class="small muted">Shares ${e.doc_ids.length} approved document(s) via restricted Drive link</span>` : ""}</div></div>`; }).join("")}
+    <div class="row"><button class="ok" data-a="approveEmails" data-id="${a.id}">Approve &amp; send selected</button><button class="danger" data-a="decide" data-id="${a.id}" data-d="rejected">Reject all</button></div>
+    <p class="small muted">Approved emails are sent one at a time with a 2 to 3 second gap.</p>`;
+  else if (t === "vendor_selection") b = `<p class="muted">${esc((a.payload.recommendation || {}).summary)}</p><button data-a="tab" data-t="Compare">Open side-by-side comparison &amp; choose</button>`;
+  else if (t === "contract_send") b = `<p class="muted">The contract has been analysed. Approve to send the analysis and contract to GMT's legal team. Legal, not the AI, approves contracts.</p>
+    <div class="row"><button class="ok" data-a="decide" data-id="${a.id}" data-d="approved">Send to GMT legal</button><button class="danger" data-a="decide" data-id="${a.id}" data-d="rejected">Not yet</button><button class="ghost" data-a="tab" data-t="Contracts">View analysis</button></div>`;
+  else if (t === "legal_review") b = `<p class="muted">With GMT legal. They record their decision on the Contracts tab (legal token required).</p>`;
+  else if (t === "escalation") b = `<p class="muted">${esc(a.payload.why || "This is outside the boundaries I was given, so I need your call.")}</p>
+    ${(a.payload.conditions || []).length ? `<ul class="tight">${a.payload.conditions.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}
+    ${(a.payload.opportunities || []).length ? `<ul class="tight">${a.payload.opportunities.map((o) => `<li>${esc(o.topic)}: ${esc(o.reason)}</li>`).join("")}</ul>` : ""}
+    <div class="row"><button data-a="decide" data-id="${a.id}" data-d="approved">Acknowledge</button><button class="ghost" data-a="tab" data-t="Responses">Adjust negotiation boundaries</button></div>`;
+  return `<div class="card"><div class="row"><h3 style="margin:0">${esc(a.title)}</h3>${badge("needs your decision", "warn")}</div>${b}</div>`;
+}
+
+TAB.Documents = async (p) => {
+  const docs = await api(`/projects/${p.id}/documents`);
+  return `<div class="grid2"><div class="card"><h2>Technical documents</h2>${dropzone("docs", "Drop PDF / Excel / Word / image files")}
+  <div class="col" style="margin-top:12px"><label>…or a Google Sheet (needs Maton connected to Google)</label>
+  <div class="row"><input id="sheet-url" style="flex:1" placeholder="https://docs.google.com/spreadsheets/d/…"><button data-a="sheetDoc">Import</button></div></div>
+  </div>
+  <div class="card"><h2>Sharing with vendors</h2>
+  <table><thead><tr><th>File</th><th>Kind</th><th>Shareable</th></tr></thead><tbody>${docs.map((d) => `<tr><td>${esc(d.filename)}<div class="small muted">${d.chars.toLocaleString()} characters</div></td><td>${badge(d.kind, "gray")}</td>
+  <td>${d.kind === "technical" ? `<button class="${d.approved_for_sharing ? "ok" : "ghost"} sm" data-a="toggleShare" data-id="${d.id}" data-v="${!d.approved_for_sharing}">${d.approved_for_sharing ? "Approved" : "Not approved"}</button>` : "n/a"}</td></tr>`).join("")}</tbody></table></div></div>`;
+};
+
+const SHARE = [["company_name", "GMT company name"], ["technical_specs", "Technical specifications & requirements"], ["quantities", "Quantities"], ["delivery_location", "Delivery location"], ["timeline", "Timeline / delivery deadline"]];
+TAB.Requirements = async (p) => {
+  const reqs = await api(`/projects/${p.id}/requirements`);
+  const c = p.requirements_confirmed;
+  const sh = p.shareable || {};
+  return `${c ? banner("Requirements confirmed. You can still adjust sharing / NDA below.", "ok") : ""}
+  <div class="card"><div class="row"><h2 style="margin:0">Extracted requirements</h2>${c ? "" : '<button class="ghost sm right" data-a="reextract">Re-extract</button>'}</div>
+  ${reqs.length ? `<table><thead><tr><th>Non-negotiable</th><th>Requirement</th><th>Category</th><th>Check I will apply</th></tr></thead><tbody>${reqs.map((r) => `<tr>
+  <td><input type="checkbox" class="nn" data-id="${r.id}" ${(r.non_negotiable || (!c && r.mandatory)) ? "checked" : ""} ${c ? "disabled" : ""}> ${r.mandatory ? badge("mandatory in doc", "warn") : ""}</td>
+  <td>${esc(r.text)}${r.source_excerpt ? `<div class="small muted">“${esc(r.source_excerpt)}”</div>` : ""}</td><td>${badge(r.category, "gray")}</td>
+  <td class="small">${r.constraint && r.constraint.field ? esc(`${r.constraint.field} ${r.constraint.op} ${JSON.stringify(r.constraint.value)}`) : '<span class="muted">manual review</span>'}</td></tr>`).join("")}</tbody></table>`
+    : ''}</div>
+  <div class="grid2"><div class="card"><h3>Add a non-negotiable not in the documents</h3>
+  <div class="col"><select id="x-cat">${["budget", "delivery", "warranty", "certification", "commercial", "technical", "other"].map((x) => `<option>${x}</option>`).join("")}</select>
+  <input id="x-text" placeholder="e.g. Maximum budget USD 200,000 / Delivery within 60 days / ISO 9001">
+  <button data-a="${c ? "addReq" : "queueExtra"}">${c ? "Add" : "Add to confirmation"}</button>
+  <div id="extras">${(S.tmp.extra || []).map((e) => `<div class="small">${badge(e.category, "")} ${esc(e.text)}</div>`).join("")}</div></div></div>
+  <div class="card"><h3>NDA &amp; information sharing</h3><div class="col"><label>Is an NDA required before sharing technical documents?</label>
+  <div class="row"><label><input type="radio" name="nda" value="1" ${p.nda_required === true ? "checked" : ""}> Yes</label><label><input type="radio" name="nda" value="0" ${p.nda_required === false ? "checked" : ""}> No</label>${p.nda_required === null ? badge("unanswered", "bad") : ""}</div>
+  <label><input type="checkbox" id="nda-signed" ${p.nda_signed ? "checked" : ""}> NDA is signed / in place</label>
+  <label style="margin-top:6px">What may be shared with vendors?</label>
+  ${SHARE.map(([k, l]) => `<label><input type="checkbox" class="share" data-k="${k}" ${sh[k] ? "checked" : ""}> ${l}</label>`).join("")}
+  <label class="muted"><input type="checkbox" disabled> Internal budget &amp; competing quotes, never shared</label></div>
+  <button style="margin-top:10px" class="${c ? "" : "ok"}" data-a="${c ? "saveSettings" : "confirmReqs"}">${c ? "Save changes" : "Confirm &amp; continue to vendor discovery"}</button></div></div>`;
+};
+
+const CRIT = ["technical", "cost", "delivery", "reputation", "relationship"];
+TAB.Vendors = async (p) => {
+  const vs = await api(`/projects/${p.id}/vendors`);
+  return `<div class="grid2"><div class="card"><h2>Vendor list</h2>${dropzone("vendors", "Drop your existing vendor list (CSV / Excel)")}
+  
+  <div class="row"><input id="vsheet" style="flex:1" placeholder="…or a Google Sheet URL"><button data-a="sheetVendors">Import</button></div></div>
+  <div class="card"><h2>No list? Discover vendors</h2>
+  <button data-a="discover">Discover vendors</button><h3 style="margin-top:14px">Add one manually</h3>
+  <div class="row"><input id="nv-name" placeholder="Company" style="flex:2"><input id="nv-web" placeholder="Website" style="flex:2"><input id="nv-mail" placeholder="Email" style="flex:2"><button data-a="addVendor">Add</button></div></div></div>
+  <div class="card"><h2>Ranked vendors</h2>${vs.length ? "" : ''}
+  <table><thead><tr><th>#</th><th>Vendor</th><th>Status</th><th>Score</th>${CRIT.map((c) => `<th>${c.slice(0, 5)}</th>`).join("")}<th>Missing</th><th></th></tr></thead><tbody>
+  ${vs.map((v) => { const open = S.tmp.open === v.id; return `<tr><td>${v.rank ?? "n/a"}</td><td><strong>${esc(v.name)}</strong><div class="small muted">${esc(v.email || "no email")} · ${esc(v.source.replace("_", " "))}${v.previous_gmt_relationship ? " · previous GMT vendor" : ""}</div>${(() => { const c = (v.profile || {}).companies_house; return c && c.company_number ? `<div class="small">${badge(c.status === "active" ? "UK company verified" : "Company " + c.status, c.status === "active" ? "green" : "red")} <span class="muted">No. ${esc(c.company_number)}</span></div>` : ""; })()}</td>
+  <td>${badge(v.status)}</td><td><strong>${v.total_score.toFixed(0)}</strong><div class="bar"><div style="width:${v.total_score}%"></div></div></td>${CRIT.map((c) => `<td class="small">${v.scores[c] != null ? Math.round(v.scores[c]) : "n/a"}</td>`).join("")}
+  <td class="small">${esc(v.missing_info.slice(0, 2).join(", "))}${v.missing_info.length > 2 ? "…" : ""}</td><td><button class="ghost sm" data-a="openVendor" data-id="${v.id}">${open ? "Hide" : "Evidence"}</button></td></tr>
+  ${open ? `<tr><td colspan="11"><div class="grid2"><div><h3>Why this score</h3><ul class="tight small">${Object.entries(v.score_basis).filter(([k]) => k[0] !== "_").map(([k, t]) => `<li><strong>${esc(k)}:</strong> ${esc(t)}</li>`).join("")}</ul>
+  <h3 style="margin-top:8px">Missing information</h3><ul class="tight small">${v.missing_info.map((m) => `<li>${esc(m)}</li>`).join("")}</ul>
+  <h3 style="margin-top:8px">Contacts</h3><ul class="tight small">${v.contacts.map((c) => `<li>${esc(c.name)} ${esc(c.title || "")} ${esc(c.email || "")} ${esc(c.phone || "")}</li>`).join("")}${v.phone ? `<li>${esc(v.phone)}</li>` : ""}</ul>
+  <div class="row" style="margin-top:8px"><label><input type="checkbox" data-a="vPrev" data-id="${v.id}" ${v.previous_gmt_relationship ? "checked" : ""}> Previous GMT relationship</label>
+  <input id="v-mail-${v.id}" style="width:220px" value="${esc(v.email)}" placeholder="contact email"><button class="sm" data-a="vMail" data-id="${v.id}">Save email</button>
+  ${v.status !== "rejected" ? `<button class="danger sm" data-a="vStatus" data-id="${v.id}" data-s="rejected">Exclude</button>` : `<button class="ghost sm" data-a="vStatus" data-id="${v.id}" data-s="candidate">Restore</button>`}</div></div>
+  <div><h3>Research evidence</h3>${v.evidence.map((e) => `<div class="small" style="margin-bottom:6px">${badge(e.kind, "gray")} ${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noreferrer">${esc(e.title || e.url)}</a>` : esc(e.title)}<div class="muted">${esc(e.snippet)}</div></div>`).join("") || '<span class="muted small">No evidence recorded.</span>'}</div></div></td></tr>` : ""}`; }).join("")}</tbody></table>
+  ${vs.length ? '<button class="ghost sm" style="margin-top:10px" data-a="rescore">Re-score</button>' : ""}</div>`;
+};
+
+TAB.Outreach = async (p) => {
+  const emails = await api(`/projects/${p.id}/emails`);
+  const st = p.setup;
+  const L = { requirements_confirmed: "Requirements & sharing confirmed", gmail_connected: "Gmail connected (Maton)", template: "Email template", signature: "Company signature", nda_answered: "NDA question answered", nda_cleared_for_documents: "NDA signed (if required, before documents are shared)", legal_act_confirmed: "Legal confirmed Procurement Act 2023 applicability" };
+  const batch = p.pending_approvals.some((a) => a.type === "outreach_batch");
+  return `${!st.maton_live ? banner("Maton is not configured: sends are simulated and recorded only. Set MATON_API_KEY to send real emails.", "warn") : ""}
+  ${batch ? banner('Email drafts are waiting for your approval. <button class="sm" data-a="tab" data-t="Review">Review &amp; approve</button>', "warn") : ""}
+  <div class="grid2"><div class="card"><h2>Outreach setup</h2><table><tbody>${Object.entries(st.checks).map(([k, ok]) => `<tr><td>${L[k] || k}</td><td>${badge(ok ? "done" : "needed", ok ? "ok" : "bad")}</td></tr>`).join("")}</tbody></table>
+  <div class="col" style="margin-top:12px"><label>Connect your Gmail</label><div class="row"><input id="gmail" style="flex:1" placeholder="your Gmail address" value="${esc(p.gmail_address)}"><button data-a="gmail">${p.gmail_connected ? "Reconnect" : "Connect"}</button></div>
+  <span class="small muted">Only threads started by this system are ever read.</span></div>
+  </div>
+  <div class="card"><h2>Email template &amp; signature</h2>${dropzone("template", "Drop a previous vendor email template")}
+  <div class="col" style="margin-top:10px"><textarea id="tpl" style="min-height:170px" placeholder="Placeholders: {{vendor_name}} {{contact_name}} {{project_name}} {{shared_info}} {{doc_links}} {{signature}}">${esc(p.email_template)}</textarea>
+  <label>Company signature</label><textarea id="sig" style="min-height:70px">${esc(p.signature)}</textarea>
+  <div class="row"><button data-a="saveTpl">Save</button><button class="ghost" data-a="genTpl">Generate a template for me</button></div></div></div></div>
+  <div class="card"><h2>Vendor emails</h2>${emails.length ? "" : ''}
+  <table><thead><tr><th>Vendor</th><th>Type</th><th>Status</th><th>Sent</th><th></th></tr></thead><tbody>${emails.map((e) => `<tr><td><strong>${esc(e.vendor_name)}</strong><div class="small muted">${esc(e.to_email)}</div></td><td>${badge(e.kind, "gray")}</td>
+  <td>${badge(e.status)} ${e.simulated ? badge("simulated", "warn") : ""}${e.error ? `<div class="small" style="color:var(--bad)">${esc(e.error)}</div>` : ""}</td><td class="small">${when(e.sent_at)}</td><td><button class="ghost sm" data-a="openEmail" data-id="${e.id}">View</button></td></tr>
+  ${S.tmp.email === e.id ? `<tr><td colspan="5"><div class="email"><strong>${esc(e.subject)}</strong><pre style="white-space:pre-wrap;font:inherit;margin:6px 0 0">${esc(e.body)}</pre></div></td></tr>` : ""}`).join("")}</tbody></table></div>`;
+};
+
+TAB.Responses = async (p) => {
+  const [resp, runs, threads, b] = await Promise.all([api(`/projects/${p.id}/responses`), api("/workers/runs"), api(`/projects/${p.id}/threads`), api(`/projects/${p.id}/negotiation`)]);
+  const topics = ["price", "delivery", "warranty"];
+  return `<div class="card"><div class="row"><h2 style="margin:0">Scheduled workers</h2><span class="small muted">Agent 1 collects replies on approved threads only. Agent 2 compares, re-ranks and prepares negotiation.</span></div>
+  <div class="row" style="margin:10px 0"><button class="ghost" data-a="worker" data-w="response_collection">Run Agent 1 now (Response collection)</button><button class="ghost" data-a="worker" data-w="evaluation_negotiation">Run Agent 2 now (Evaluation &amp; negotiation)</button>
+  ${p.stage === "monitoring" ? '<button class="right" data-a="prepSel">Prepare final comparison</button>' : ""}</div>
+  <table><thead><tr><th>Worker</th><th>Status</th><th>Started</th><th>Finished</th></tr></thead><tbody>${runs.slice(0, 6).map((r) => `<tr><td>${esc(r.worker.replace("_", " "))}</td><td>${badge(r.status, r.status === "ok" ? "ok" : r.status === "error" ? "bad" : "")}</td><td class="small">${when(r.started_at)}</td><td class="small">${when(r.finished_at)}</td></tr>`).join("")}</tbody></table></div>
+  <div class="grid2"><div class="card"><h2>Negotiation boundaries</h2>
+  <div class="col"><label><input type="checkbox" id="b-ap" ${b.approved ? "checked" : ""}> I approve these boundaries</label>
+  <div class="row">${topics.map((t) => `<label><input type="checkbox" class="b-topic" data-t="${t}" ${b.topics.includes(t) ? "checked" : ""}> ${t}</label>`).join("")}</div>
+  <label>Max discount I may ask for (%)</label><input type="number" id="b-disc" value="${b.max_discount_pct}"><label>Max negotiation rounds per vendor</label><input type="number" id="b-rounds" value="${b.max_rounds}">
+  <label><input type="checkbox" id="b-auto" ${b.auto_send ? "checked" : ""}> Send negotiation emails automatically inside these limits (otherwise each needs your approval)</label><button data-a="saveBounds">Save boundaries</button></div></div>
+  <div class="card"><h2>Mailbox activity (approved threads only)</h2>${threads.length ? "" : ''}
+  ${threads.slice(-8).reverse().map((m) => `<div class="small" style="margin-bottom:6px">${badge(m.direction === "in" ? "received" : "sent", m.direction === "in" ? "ok" : "gray")} ${esc(m.sender)} <span class="muted">· ${when(m.received_at)}</span></div>`).join("")}</div></div>
+  <div class="card"><h2>Extracted vendor responses</h2>${resp.length ? "" : banner("No vendor responses yet. Replies are collected every few minutes from the approved email threads.")}
+  <table><thead><tr><th>Vendor</th><th>Price</th><th>Delivery</th><th>Warranty</th><th>Certifications</th><th>Missing</th><th>Received</th></tr></thead><tbody>${resp.map((r) => `<tr><td><strong>${esc(r.vendor_name)}</strong></td>
+  <td>${money(r.extracted.price, r.extracted.currency)}</td><td>${r.extracted.delivery_days ? r.extracted.delivery_days + " days" : "n/a"}</td><td>${r.extracted.warranty_months ? r.extracted.warranty_months + " mo" : "n/a"}</td>
+  <td class="small">${esc((r.extracted.certifications || []).join(", ") || "n/a")}</td><td>${r.missing.map((m) => badge(m, "warn")).join(" ")}</td><td class="small">${when(r.created_at)}</td></tr>`).join("")}</tbody></table></div>`;
+};
+
+TAB.Compare = async (p) => {
+  const c = await api(`/projects/${p.id}/comparison`);
+  const sel = p.pending_approvals.find((a) => a.type === "vendor_selection");
+  const vs = c.vendors;
+  const li = (a) => `<ul class="tight small">${a.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
+  const rows = [["Rank / score", (v) => `<strong>#${v.rank} · ${v.total_score}</strong>`], ["Price", (v) => money(v.price, v.currency)], ["Delivery", (v) => (v.delivery_days ? v.delivery_days + " days" : "n/a")],
+    ["Warranty", (v) => (v.warranty_months ? v.warranty_months + " months" : "n/a")], ["Certifications", (v) => esc((v.certifications || []).join(", ") || "n/a")], ["Payment terms", (v) => esc(v.payment_terms || "n/a")],
+    ["Non-negotiables", (v) => badge(v.compliant ? "all met / no failure" : "FAILS", v.compliant ? "ok" : "bad")], ["Previous GMT vendor", (v) => (v.previous_relationship ? "Yes" : "No")],
+    ["Pros", (v) => li(v.pros)], ["Cons", (v) => li(v.cons)], ["Risks / open items", (v) => li(v.risks)]];
+  return `<div class="card"><h2>AI recommendation</h2><p>${esc(c.recommendation.summary)}</p>
+  ${p.stage === "monitoring" ? '<button data-a="prepSel">Start vendor selection</button>' : ""}${p.stage === "selection" && !p.selected_vendor_id ? '<button class="ghost" data-a="resumeMon">Not ready, keep collecting offers</button>' : ""}</div>
+  ${vs.length ? `<div class="card" style="overflow-x:auto"><h2>Side-by-side comparison</h2>${c.non_negotiables.length ? `` : ""}
+  <table class="cmp"><thead><tr><th></th>${vs.map((v) => `<th>${esc(v.name)}${v.vendor_id === c.recommendation.vendor_id ? " " + badge("AI top pick", "ok") : ""}${v.vendor_id === p.selected_vendor_id ? " " + badge("selected", "ok") : ""}</th>`).join("")}</tr></thead><tbody>
+  ${rows.map(([l, f]) => `<tr><td>${l}</td>${vs.map((v) => `<td>${f(v)}</td>`).join("")}</tr>`).join("")}
+  ${sel ? `<tr><td>Your decision</td>${vs.map((v) => `<td><button class="ok sm" data-a="choose" data-id="${sel.id}" data-v="${v.vendor_id}" data-n="${esc(v.name)}">Select ${esc(v.name)}</button></td>`).join("")}</tr>` : ""}</tbody></table></div>` : banner("No vendors have been contacted or responded yet.")}
+  ${p.selected_vendor_id ? `<div class="card"><h2>Vendor meeting</h2>
+  <textarea id="slots" placeholder="Tue 3 Dec, 10:00 to 11:00 GMT&#10;Wed 4 Dec, 14:00 to 15:00 GMT"></textarea><button style="margin-top:8px" data-a="meeting">Draft meeting request</button> <button class="ghost" data-a="tab" data-t="Contracts">Go to contract</button></div>` : ""}`;
+};
+
+TAB.Contracts = async (p) => {
+  const cs = await api(`/projects/${p.id}/contracts`);
+  const tbl = (arr, f) => (arr && arr.length ? `<table><tbody>${arr.map(f).join("")}</tbody></table>` : '');
+  return `<div class="card"><h2>Contract</h2>${p.selected_vendor_id ? `${dropzone("contract", "Drop the vendor's proposed contract")}` : ''}</div>
+  ${cs.map((c) => `<div class="card"><div class="row"><h2 style="margin:0">${esc(c.vendor_name)}, ${esc(c.filename)}</h2>${badge(c.status.replaceAll("_", " "), c.status === "legal_approved" ? "ok" : c.status.startsWith("legal_") ? "bad" : "warn")}</div>
+  <p>${esc(c.analysis.summary)}</p><div class="grid2"><div><h3>Discrepancies vs quotation</h3>${tbl(c.analysis.discrepancies, (d) => `<tr><td>${badge(d.severity)}</td><td><strong>${esc(d.item)}</strong><div class="small muted">expected ${esc(d.expected)}, found ${esc(d.found)}</div></td></tr>`)}</div>
+  <div><h3>Potential legal risks</h3>${tbl(c.analysis.legal_risks, (r) => `<tr><td>${badge(r.severity)}</td><td><strong>${esc(r.clause)}</strong><div class="small muted">“…${esc(r.excerpt)}…”</div></td></tr>`)}</div></div>
+  
+  ${c.status === "sent_to_legal" ? `<div class="card" style="background:var(--soft)"><h3>GMT legal decision <span class="small muted">(requires the legal token, Access tokens)</span></h3><div class="col"><input id="lg-by" placeholder="Your name"><textarea id="lg-c" placeholder="Comments"></textarea>
+  <div class="row"><button class="ok" data-a="legal" data-id="${c.id}" data-d="approved">Approve contract</button><button class="ghost" data-a="legal" data-id="${c.id}" data-d="changes_requested">Request changes</button><button class="danger" data-a="legal" data-id="${c.id}" data-d="rejected">Reject</button></div></div></div>` : ""}
+  ${c.legal_decision_by ? `<p class="small">Legal: <strong>${esc(c.legal_decision_by)}</strong>, ${esc(c.legal_comment)}</p>` : ""}</div>`).join("")}
+  <div class="card"><h3>Procurement Act 2023 (legal gate)</h3>
+  <div class="row"><input id="act-by" style="width:220px" placeholder="Legal reviewer name"><button class="ghost sm" data-a="act" data-s="applies">Applies</button><button class="ghost sm" data-a="act" data-s="not_applicable">Does not apply</button></div></div>`;
+};
+
+TAB.Audit = async (p) => {
+  const rows = await api(`/projects/${p.id}/audit?limit=300`);
+  return `<div class="card"><h2>Audit log</h2><table><thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Details</th></tr></thead><tbody>
+  ${rows.map((r) => `<tr><td class="small">${when(r.created_at)}</td><td>${badge(r.actor, r.actor === "ai" ? "" : "gray")}</td><td><strong>${esc(r.action.replaceAll("_", " "))}</strong></td><td class="small muted">${esc(JSON.stringify(r.detail).slice(0, 220))}</td></tr>`).join("")}</tbody></table></div>`;
+};
+
+/* ------------------------------------------------------------------ actions */
+const pid = () => S.pid;
+const guard = (fn) => async (el) => { try { await fn(el); } catch (e) { flash(e.message, "err"); } };
+const ACT = {
+  tab: (el) => { S.drawer = el.dataset.t === "Overview" ? null : el.dataset.t; render(true); },
+  popClose: () => { S.popKey = S.guide.key + S.guide.stage + S.p.pending_approvals.length; render(true); },
+  closeDrawer: () => { S.drawer = null; render(true); },
+  openStep: (el) => { S.drawer = STEPS[+el.dataset.i].tabs[0]; render(true); },
+  voice: () => { V.on ? (stopVoice(), render(true)) : startVoice(); },
+  say: async (el) => { await api(`/projects/${pid()}/chat`, "POST", { message: el.dataset.say }); render(true); },
+  saveEmail: guard(async () => { await api(`/projects/${pid()}/settings`, "PATCH", { manager_email: val("owner-email") }); flash("Saved, I will email you here.", "ok"); }),
+  tokens: () => { const a = prompt("API token (leave blank if none)", tok.api); if (a !== null) localStorage.gmt_api = a; const l = prompt("Legal token (GMT legal team only)", tok.legal); if (l !== null) localStorage.gmt_legal = l; render(true); },
+  createProject: async () => { if (val("np-name").trim().length < 2) { flash("Please type what you are buying first.", "warn"); return; } const p = await api("/projects", "POST", { name: val("np-name") }); location.hash = `#/p/${p.id}`; },
+  decide: async (el) => { await api(`/approvals/${el.dataset.id}/decide`, "POST", { decision: el.dataset.d }); render(true); },
+  approveEmails: async (el) => {
+    const a = (await api(`/projects/${pid()}/approvals`)).find((x) => x.id == el.dataset.id);
+    const ids = [];
+    for (const e of a.emails) {
+      if (e.status !== "draft") continue;
+      await api(`/emails/${e.id}`, "PATCH", { to_email: val("to-" + e.id), subject: val("sub-" + e.id), body: val("body-" + e.id) });
+      if (chk(`pick-${a.id}-${e.id}`)) ids.push(e.id);
+    }
+    if (!ids.length) throw new Error("Tick at least one email to send, or use Reject all.");
+    await api(`/approvals/${a.id}/decide`, "POST", { decision: "approved", data: { approved_email_ids: ids } });
+    flash(`Approved ${ids.length} email(s). Sending with a 2 to 3 s gap…`, "ok");
+  },
+  discover: async () => { flash("Finding suppliers for you, this takes about two minutes. You can keep chatting meanwhile."); const r = await api(`/projects/${pid()}/vendors/discover`, "POST"); S.drawer = "Vendors"; flash(`Discovered ${r.added} vendors, enriched ${r.enriched}. ${r.warnings.join(" ")}`, r.added ? "ok" : "warn"); },
+  chat: async () => { const t = val("chat-in").trim(); if (!t) return; await api(`/projects/${pid()}/chat`, "POST", { message: t }); render(true); },
+  sheetDoc: async () => { await api(`/projects/${pid()}/documents/google-sheet`, "POST", { url: val("sheet-url"), kind: "technical" }); render(true); },
+  toggleShare: async (el) => { await api(`/documents/${el.dataset.id}`, "PATCH", { approved_for_sharing: el.dataset.v === "true" }); render(true); },
+  reextract: async () => { await api(`/projects/${pid()}/requirements/extract`, "POST"); render(true); },
+  queueExtra: () => { const t = val("x-text").trim(); if (!t) return; (S.tmp.extra = S.tmp.extra || []).push({ category: val("x-cat"), text: t }); $("#x-text").value = ""; $("#extras").innerHTML = S.tmp.extra.map((e) => `<div class="small">${badge(e.category, "")} ${esc(e.text)}</div>`).join(""); },
+  addReq: async () => { await api(`/projects/${pid()}/requirements`, "POST", { category: val("x-cat"), text: val("x-text"), non_negotiable: true }); render(true); },
+  confirmReqs: async () => {
+    const nda = document.querySelector("input[name=nda]:checked");
+    if (!nda) throw new Error("Please answer whether an NDA is required.");
+    await api(`/projects/${pid()}/requirements/confirm`, "POST", { requirements: [...document.querySelectorAll(".nn")].map((c) => ({ id: +c.dataset.id, non_negotiable: c.checked })), extra: S.tmp.extra || [], nda_required: nda.value === "1", nda_signed: chk("nda-signed"), shareable: shareVals() });
+    S.tmp.extra = []; S.drawer = null; flash("Requirements confirmed.", "ok");
+  },
+  saveSettings: async () => { const nda = document.querySelector("input[name=nda]:checked"); await api(`/projects/${pid()}/settings`, "PATCH", { nda_required: nda ? nda.value === "1" : null, nda_signed: chk("nda-signed"), shareable: shareVals() }); flash("Saved.", "ok"); },
+  sheetVendors: async () => { const r = await api(`/projects/${pid()}/documents/google-sheet`, "POST", { url: val("vsheet"), kind: "vendor_list" }); flash(`Imported ${(r.import || {}).added ?? 0} vendors.`, "ok"); },
+  addVendor: async () => { await api(`/projects/${pid()}/vendors`, "POST", { name: val("nv-name"), website: val("nv-web"), email: val("nv-mail") }); render(true); },
+  openVendor: (el) => { S.tmp.open = S.tmp.open == el.dataset.id ? null : +el.dataset.id; render(true); },
+  vPrev: async (el) => { await api(`/vendors/${el.dataset.id}`, "PATCH", { previous_gmt_relationship: el.checked }); render(true); },
+  vMail: async (el) => { await api(`/vendors/${el.dataset.id}`, "PATCH", { email: val("v-mail-" + el.dataset.id) }); flash("Email saved.", "ok"); },
+  vStatus: async (el) => { await api(`/vendors/${el.dataset.id}`, "PATCH", { status: el.dataset.s }); render(true); },
+  rescore: async () => { await api(`/projects/${pid()}/vendors/rescore`, "POST"); render(true); },
+  gmail: async () => { const r = await api(`/projects/${pid()}/outreach/connect-gmail`, "POST", { address: val("gmail") }); flash(r.simulated ? "Connected in SIMULATED mode (Maton not configured, nothing will really be sent)." : "Connected: " + r.address, "ok"); },
+  saveTpl: async () => { await api(`/projects/${pid()}/settings`, "PATCH", { email_template: val("tpl"), signature: val("sig") }); flash("Saved.", "ok"); },
+  genTpl: async () => { await api(`/projects/${pid()}/outreach/template/generate`, "POST"); render(true); },
+  openEmail: (el) => { S.tmp.email = S.tmp.email == el.dataset.id ? null : +el.dataset.id; render(true); },
+  worker: async (el) => { flash("Running worker…"); await api(`/projects/${pid()}/workers/${el.dataset.w}/run`, "POST"); flash("Worker run finished.", "ok"); },
+  prepSel: async () => { await api(`/projects/${pid()}/prepare-selection`, "POST"); S.drawer = "Compare"; flash("Preparing comparison…", "ok"); },
+  resumeMon: async () => { await api(`/projects/${pid()}/resume-monitoring`, "POST"); render(true); },
+  saveBounds: async () => { await api(`/projects/${pid()}/negotiation`, "PUT", { approved: chk("b-ap"), topics: [...document.querySelectorAll(".b-topic:checked")].map((c) => c.dataset.t), max_discount_pct: +val("b-disc"), max_rounds: +val("b-rounds"), auto_send: chk("b-auto") }); flash("Boundaries saved and logged.", "ok"); },
+  choose: async (el) => { if (!confirm(`Select ${el.dataset.n} as the preferred vendor? This records your decision; no purchase is made.`)) return; await api(`/approvals/${el.dataset.id}/decide`, "POST", { decision: "approved", data: { vendor_id: +el.dataset.v } }); S.drawer = null; flash("Vendor selected.", "ok"); },
+  meeting: async () => { const r = await api(`/projects/${pid()}/vendors/${S.p.selected_vendor_id}/meeting`, "POST", { slots: val("slots").split("\n").map((s) => s.trim()).filter(Boolean) }); flash(`Meeting request drafted (approval #${r.approval_id}), approve it in Overview.`, "ok"); },
+  legal: async (el) => { await api(`/contracts/${el.dataset.id}/legal-decision`, "POST", { decision: el.dataset.d, by: val("lg-by"), comment: val("lg-c") }, { "X-Legal-Token": tok.legal }); flash("Decision recorded: " + el.dataset.d, "ok"); },
+  act: async (el) => { await api(`/projects/${pid()}/legal-act`, "PUT", { status: el.dataset.s, by: val("act-by") }, { "X-Legal-Token": tok.legal }); render(true); },
+};
+const shareVals = () => Object.fromEntries([...document.querySelectorAll(".share")].map((c) => [c.dataset.k, c.checked]));
+
+document.addEventListener("click", (e) => {
+  const el = e.target.closest("[data-a]");
+  if (el && el.tagName !== "INPUT") { const f = ACT[el.dataset.a]; if (f) guard(f)(el); return; }
+  const dz = e.target.closest(".dz");
+  if (dz) { const fp = $("#filepick"); fp.onchange = () => { handleFiles(dz.dataset.drop, [...fp.files]); fp.value = ""; }; fp.click(); }
+});
+document.addEventListener("change", (e) => { const el = e.target; if (el.matches("input[data-a]") && el.type === "checkbox") guard(ACT[el.dataset.a])(el); });
+document.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.id === "chat-in") guard(ACT.chat)(e.target); });
+document.addEventListener("dragover", (e) => { const dz = e.target.closest(".dz"); if (dz) { e.preventDefault(); dz.classList.add("over"); } });
+document.addEventListener("dragleave", (e) => { const dz = e.target.closest(".dz"); if (dz) dz.classList.remove("over"); });
+document.addEventListener("drop", (e) => { const dz = e.target.closest(".dz"); if (dz) { e.preventDefault(); dz.classList.remove("over"); handleFiles(dz.dataset.drop, [...e.dataTransfer.files]); } });
+
+async function handleFiles(kind, files) {
+  try {
+    for (const f of files) {
+      if (kind === "docs") { const r = await upload(`/projects/${pid()}/documents`, f, { kind: "technical" }); if (r.warning) flash(f.name + ": " + r.warning, "warn"); }
+      else if (kind === "template") await upload(`/projects/${pid()}/documents`, f, { kind: "template" });
+      else if (kind === "vendors") { const r = await upload(`/projects/${pid()}/vendors/upload`, f); flash(r.error || `Imported ${r.added} vendors (${r.skipped} duplicates skipped).`, r.error ? "warn" : "ok"); }
+      else if (kind === "contract") await upload(`/projects/${pid()}/contracts`, f);
+    }
+    render(true);
+  } catch (e) { flash(e.message, "err"); }
+}
+
+route();
