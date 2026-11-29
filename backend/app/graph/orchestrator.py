@@ -15,7 +15,7 @@ from .. import audit
 from ..db import session_scope
 from ..models import Approval, Contract, OutreachEmail, Project, Requirement, Vendor
 from ..services import approvals as appr
-from ..services import contracts, evaluation, outreach, requirements, selection, vendors
+from ..services import blockers, contracts, evaluation, outreach, requirements, selection, vendors
 from .checkpointer import get_checkpointer
 
 log = logging.getLogger(__name__)
@@ -123,6 +123,12 @@ def evaluation_node(state: OState):
         p = db.get(Project, state["project_id"])
         ranked = evaluation.score_vendors(db, p, reshortlist=True)
         n = sum(1 for v in ranked if v.status == "shortlisted")
+        try:  # public reputation search for the 3-5 shortlisted vendors, so the ranking report is complete (stored verbatim, no model writing)
+            from ..services import reputation
+            reputation.research_shortlist(db, p)
+            evaluation.score_vendors(db, p, reshortlist=True)  # the sourced facts now feed the reputation score
+        except Exception:
+            log.exception("reputation research failed for project %s", p.id)
         _set(db, p, "outreach", f"{n} vendors shortlisted, set up email outreach")
     return _continue("evaluation", f"{n} shortlisted")
 
@@ -139,7 +145,8 @@ def outreach_node(state: OState):
             outreach.auto_setup(db, p)
             st = outreach.setup_status(db, p)
             if not st["ready"]:
-                _set(db, p, status="Outreach setup incomplete: " + "; ".join(st["missing"]))
+                txt = blockers.status_text(blockers.project_blockers(db, p), "Outreach on hold")
+                _set(db, p, status=txt if txt != "Outreach on hold" else "Outreach setup incomplete: " + "; ".join(st["missing"]))
                 return _blocked("setup incomplete", "outreach")
             drafts = outreach.draft_outreach(db, p)
             if not drafts:

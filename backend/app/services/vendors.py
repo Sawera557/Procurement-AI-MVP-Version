@@ -11,6 +11,7 @@ from ..config import get_settings
 from .. import audit, llm
 from ..integrations import companies_house, discovery, find_tender, reevol
 from ..models import Document, Project, Requirement, Vendor, VendorEvidence
+from . import vendor_quality as vq
 
 HEADER_MAP = {
     "name": ["name", "vendor", "vendor name", "company", "company name", "supplier", "supplier name"],
@@ -97,7 +98,16 @@ def add_vendor(db: Session, project: Project, **fields) -> Vendor:
     return v
 
 
-def _queries(db: Session, project: Project) -> list[str]:
+def _scope(q: str, region: str) -> str:
+    """Region wording for a search query: UK only (default), Europe, or worldwide (no suffix)."""
+    if region == "uk":
+        return _uk(q)
+    if region == "europe":
+        return q if re.search(r"\b(europe|european|eu)\b", q, re.I) else q + " Europe"
+    return q
+
+
+def _queries(db: Session, project: Project, region: str = "uk") -> list[str]:
     reqs = db.scalars(select(Requirement).where(Requirement.project_id == project.id,
                                                 Requirement.category == "technical")).all()
     summary = "; ".join(r.text for r in reqs[:8]) or project.description or project.name
@@ -106,17 +116,18 @@ def _queries(db: Session, project: Project) -> list[str]:
                                 f"Project: {project.name}\nRequirements: {summary[:1500]}\n"
                                 'Return {"queries":[3 concise supplier-search queries, no internal budget info]}')
         if isinstance(res, dict) and res.get("queries"):
-            return [_uk(str(q)) for q in res["queries"]][:3]
-    return [_uk(f"{project.name} supplier"), _uk(f"{project.name} manufacturer distributor")]
+            return [_scope(str(q), region) for q in res["queries"]][:3]
+    return [_scope(f"{project.name} supplier", region), _scope(f"{project.name} manufacturer distributor", region)]
 
 
 def _uk(q: str) -> str:
     return q if re.search(r"\b(uk|united kingdom|britain)\b", q, re.I) else q + " UK"
 
 
-def discover_vendors(db: Session, project: Project, limit: int = 15) -> dict:
-    """Google Search + Maps discovery, then Apollo enrichment. Returns counters and any config warnings."""
-    warnings = []
+def discover_vendors(db: Session, project: Project, limit: int = 15, region: str = "uk") -> dict:
+    """Google Search + Maps discovery, then Apollo enrichment. region: uk (default) | europe | global. Returns counters and any warnings."""
+    region = region if region in ("uk", "europe", "global") else "uk"
+    warnings = [] if region == "uk" else [f"Region '{region}': suppliers outside the UK are included; Companies House checks only apply to UK companies."]
     if not discovery.search_configured():
         warnings.append("Google Search not configured, used keyless DuckDuckGo web search instead.")
     if not discovery.maps_configured():
@@ -124,8 +135,8 @@ def discover_vendors(db: Session, project: Project, limit: int = 15) -> dict:
     if not discovery.apollo_configured():
         warnings.append("Apollo not configured, contacts come only from public emails on vendor websites.")
     added = 0
-    for q in _queries(db, project):
-        for p in discovery.google_maps(q, 8):
+    for q in _queries(db, project, region):
+        for p in (discovery.google_maps(q, 8) if region == "uk" else []):  # OpenStreetMap place search is UK-tuned
             if added >= limit or not p["name"] or _exists(db, project.id, p["name"], p["website"], ""):
                 continue
             v = Vendor(project_id=project.id, name=p["name"], website=p["website"], phone=p["phone"],
@@ -137,25 +148,25 @@ def discover_vendors(db: Session, project: Project, limit: int = 15) -> dict:
                                   snippet=f"Rating {p['rating']} ({p['rating_count']} reviews); {p['address']}"))
             added += 1
             db.commit()
-        for hit in discovery.google_search(q, 8):
+        for hit in discovery.google_search(q, 8, region):
             dom = discovery.domain_of(hit["link"])
-            if added >= limit or not dom or not discovery.uk_domain(dom) or any(dom.endswith(d) for d in DENY_DOMAINS):
+            if added >= limit or not dom or (region == "uk" and not discovery.uk_domain(dom)) or any(dom.endswith(d) for d in DENY_DOMAINS):
                 continue
             if LISTICLE.search(hit["title"]):  # "Top 10 ..." / directories are not vendors
                 continue
-            name = re.split(r"\s[-|,:]\s", hit["title"])[0].strip()
-            if len(name) < 4 or name.lower() in ("home", "welcome") or len(name) > 60:
-                name = dom.split(".")[0].replace("-", " ").title()
+            name, _ = vq.pick_company_name(hit["title"], dom)  # a page title is not a company name (DESMI, not "ESLHT Series Pump")
             if _exists(db, project.id, name, hit["link"], ""):
                 continue
-            v = Vendor(project_id=project.id, name=name, website=f"https://{dom}", source="google_search" if discovery.search_configured() else "web_search")
+            v = Vendor(project_id=project.id, name=name, website=f"https://{dom}", source="google_search" if discovery.search_configured() else "web_search",
+                       profile={"listing_title": hit["title"]}, country=vq.infer_country("", dom))
             db.add(v)
             db.flush()
             db.add(VendorEvidence(vendor_id=v.id, kind="web", url=hit["link"], title=hit["title"], snippet=hit["snippet"]))
             added += 1
             db.commit()
     added += _from_reevol(db, project, max(0, limit + 8 - added), warnings)
-    added += _from_tenders(db, project, max(0, limit + 8 - added), warnings)
+    if region == "uk":  # Find a Tender is the UK public-contract register
+        added += _from_tenders(db, project, max(0, limit + 8 - added), warnings)
     enriched = 0
     for v in db.scalars(select(Vendor).where(Vendor.project_id == project.id, Vendor.source != "upload")):
         if enrich_vendor(db, v):
@@ -169,8 +180,12 @@ def discover_vendors(db: Session, project: Project, limit: int = 15) -> dict:
             db.commit()
     else:
         warnings.append("Companies House key not set, UK company checks skipped.")
-    audit.log(db, "ai", "vendors_discovered", project.id, "project", project.id, added=added, enriched=enriched)
-    return {"added": added, "enriched": enriched, "verified": verified, "warnings": warnings}
+    qualified = vq.qualify_all(db, project, force=True)
+    rejected = len(db.scalars(select(Vendor.id).where(Vendor.project_id == project.id, Vendor.status == "rejected")).all())
+    if rejected:
+        warnings.append(f"{rejected} discovered company(ies) were screened out as not relevant, see their reasons in the Vendors tab.")
+    audit.log(db, "ai", "vendors_discovered", project.id, "project", project.id, added=added, enriched=enriched, rejected=rejected)
+    return {"added": added, "enriched": enriched, "verified": verified, "qualified": qualified, "rejected": rejected, "warnings": warnings}
 
 
 def _find_site(name: str) -> str:
@@ -255,6 +270,10 @@ def verify_company(db: Session, v: Vendor) -> bool:
         return False
     if not v.address:
         v.address = info["address"][:400]
+    v.legal_name = info["name"] or v.legal_name
+    v.country = "United Kingdom"
+    if not v.company_type:
+        v.company_type = "unknown"
     names = ", ".join(d["name"] for d in info["directors"][:3])
     db.add(VendorEvidence(vendor_id=v.id, kind="companies_house", url=info["url"], title=f"Companies House {info['company_number']}: {info['name']}",
                           snippet=f"{info['status'].capitalize()}, incorporated {info['created'] or 'unknown'}. Directors: {names or 'none listed'}."
@@ -263,24 +282,40 @@ def verify_company(db: Session, v: Vendor) -> bool:
 
 
 def enrich_vendor(db: Session, v: Vendor) -> bool:
+    """Fill identity and contact gaps (name, phone, address, country, type, emails) from Apollo and the vendor's own site."""
     dom = discovery.domain_of(v.website)
-    if not dom or v.contacts:
+    if not dom:
         return False
-    res = discovery.apollo_enrich(dom)
-    if not res["contacts"] and not res["organization"]:
-        emails = discovery.site_contacts(dom)  # keyless fallback: emails the vendor publishes itself
-        if not emails:
-            return False
-        v.contacts = [{"name": None, "title": "published on website", "email": e, "phone": None} for e in emails]
-        v.email = v.email or emails[0]
-        db.add(VendorEvidence(vendor_id=v.id, kind="web", url=f"https://{dom}", title="Public contact email", snippet=", ".join(emails)))
-        return True
-    v.contacts = res["contacts"]
-    v.profile = {**(v.profile or {}), "organization": res["organization"]}
-    if not v.email and res["contacts"]:
-        v.email = next((c["email"] for c in res["contacts"] if c.get("email")), "")
-    if not v.phone:
-        v.phone = res["organization"].get("phone") or next((c["phone"] for c in res["contacts"] if c.get("phone")), "") or ""
-    db.add(VendorEvidence(vendor_id=v.id, kind="apollo", url=res["organization"].get("linkedin") or "",
-                          title="Apollo enrichment", snippet=str(res["organization"].get("description") or "")[:500]))
-    return True
+    changed = False
+    prof = dict(v.profile or {})
+    if not v.contacts or not prof.get("site_text"):
+        res = discovery.apollo_enrich(dom) if not v.contacts else {"organization": {}, "contacts": []}
+        site = discovery.site_profile(dom)  # one fetch serves emails, phones, address, name and the relevance text
+        if site["text"]:
+            prof["site_text"] = site["text"]
+            if site["site_name"]:
+                prof["site_name"] = site["site_name"]
+            changed = True
+        if res["contacts"] or res["organization"]:
+            v.contacts = res["contacts"]
+            prof["organization"] = res["organization"]
+            if not v.email and res["contacts"]:
+                v.email = next((c["email"] for c in res["contacts"] if c.get("email")), "")
+            v.phone = v.phone or res["organization"].get("phone") or next((c["phone"] for c in res["contacts"] if c.get("phone")), "") or ""
+            db.add(VendorEvidence(vendor_id=v.id, kind="apollo", url=res["organization"].get("linkedin") or "",
+                                  title="Apollo enrichment", snippet=str(res["organization"].get("description") or "")[:500]))
+            changed = True
+        elif site["emails"]:  # keyless fallback: emails the vendor publishes itself
+            v.contacts = [{"name": None, "title": "published on website", "email": e, "phone": None} for e in site["emails"]]
+            v.email = v.email or site["emails"][0]
+            db.add(VendorEvidence(vendor_id=v.id, kind="web", url=f"https://{dom}", title="Public contact email", snippet=", ".join(site["emails"])))
+            changed = True
+        if site["phones"] and not v.phone:
+            v.phone, changed = site["phones"][0], True
+        if site["address"] and not v.address:
+            v.address, changed = site["address"][:400], True
+    if not v.country:
+        v.country = vq.infer_country(v.address, dom, v.phone)
+        changed = changed or bool(v.country)
+    v.profile = prof
+    return changed

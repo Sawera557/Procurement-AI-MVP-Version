@@ -26,12 +26,13 @@ def apollo_configured() -> bool:
     return bool(get_settings().apollo_api_key)
 
 
-def google_search(query: str, num: int = 10) -> list[dict]:
+def google_search(query: str, num: int = 10, region: str = "uk") -> list[dict]:
     if not search_configured():
-        return web_search(query, num)
+        return web_search(query, num, region)
     s = get_settings()
     r = httpx.get("https://www.googleapis.com/customsearch/v1", timeout=30,
-                  params={"key": s.google_api_key, "cx": s.google_cse_id, "q": query, "num": min(num, 10), "gl": "uk", "cr": "countryUK"})
+                  params={"key": s.google_api_key, "cx": s.google_cse_id, "q": query, "num": min(num, 10),
+                          **({"gl": "uk", "cr": "countryUK"} if region == "uk" else {})})
     if r.status_code >= 400:
         log.warning("Google search failed: %s", r.text[:200])
         return []
@@ -108,10 +109,11 @@ def uk_domain(dom: str) -> bool:
     return not (len(tld) == 2 and tld not in ("uk", "io", "co", "ai", "me", "tv"))
 
 
-def web_search(query: str, num: int = 10) -> list[dict]:
-    """Keyless web search via DuckDuckGo's HTML endpoint."""
+def web_search(query: str, num: int = 10, region: str = "uk") -> list[dict]:
+    """Keyless web search via DuckDuckGo's HTML endpoint. region: uk | europe | global (no country bias)."""
     try:
-        r = httpx.post("https://html.duckduckgo.com/html/", data={"q": query, "kl": "uk-en"}, headers=UA, timeout=20, follow_redirects=True)
+        r = httpx.post("https://html.duckduckgo.com/html/", data={"q": query, "kl": "uk-en" if region == "uk" else "wt-wt"}, headers=UA,
+                       timeout=20, follow_redirects=True)
         if r.status_code >= 400:
             return []
         out = []
@@ -157,19 +159,38 @@ JUNK = ("abc@", "slick@", "test@", "user@", "john@", "someone@", "noreply", "no-
 
 def site_contacts(domain: str) -> list[str]:
     """Publicly listed emails on the vendor's own site (home + /contact). Prefers sales/info on the vendor's domain."""
-    found: list[str] = []
+    return site_profile(domain)["emails"]
+
+
+def site_profile(domain: str) -> dict:
+    """What a vendor's own site says about itself: emails, phones, address, declared name and a text sample.
+
+    Reads the home page plus /contact pages. Network failures just yield an empty profile."""
+    from ..services import vendor_quality as vq
+
+    domain = domain.removeprefix("www.")
+    emails: list[str] = []
+    parts: list[str] = []
+    site_name = ""
     for path in ("", "/contact", "/contact-us"):
         try:
             r = httpx.get(f"https://{domain}{path}", headers=UA, timeout=12, follow_redirects=True)
             if r.status_code >= 400:
                 continue
-            for e in EMAIL_RE.findall(_html.unescape(r.text)):
-                e = e.lower().strip(".")
-                if not any(j in e for j in JUNK) and re.search(r"\.[a-z]{2,}$", e) and e not in found:
-                    found.append(e)
         except Exception:
             continue
-        if len(found) >= 3:
-            break
-    found.sort(key=lambda e: (not e.endswith("@" + domain.removeprefix("www.")), not e.startswith(("sales", "info", "contact", "enquir"))))
-    return found[:3]
+        raw = _html.unescape(r.text)
+        if not site_name:
+            m = re.search(r'og:site_name["\'][^>]*content=["\']([^"\']+)', raw, re.I)
+            site_name = m.group(1).strip() if m else ""
+        for e in EMAIL_RE.findall(raw):
+            e = e.lower().strip(".")
+            if not any(j in e for j in JUNK) and re.search(r"\.[a-z]{2,}$", e) and e not in emails:
+                emails.append(e)
+        body = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", raw, flags=re.S | re.I)
+        title = re.search(r"<title[^>]*>(.*?)</title>", body, re.S | re.I)
+        parts.append((title.group(1) if title else "") + " " + re.sub(r"<[^>]+>", " ", body))
+    emails.sort(key=lambda e: (not e.endswith("@" + domain), not e.startswith(("sales", "info", "contact", "enquir"))))
+    text = re.sub(r"\s+", " ", " ".join(parts)).strip()
+    return {"emails": emails[:3], "phones": vq.extract_phones(text)[:3], "address": vq.extract_address(text),
+            "site_name": site_name, "text": text[:4000]}

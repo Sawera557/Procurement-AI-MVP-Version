@@ -23,7 +23,7 @@ def get_checkpointer():
         from psycopg_pool import ConnectionPool
 
         url = s.database_url.replace("postgresql+psycopg://", "postgresql://")
-        pool = ConnectionPool(url, max_size=10, kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+        pool = ConnectionPool(url, min_size=1, max_size=3, kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
                               open=True)
         _saver = PostgresSaver(pool)
         _saver.setup()

@@ -60,6 +60,9 @@ def apply_requirements_confirmation(db: Session, project: Project, data: dict) -
         r = Requirement(project_id=project.id, category=cat, text=extra["text"], mandatory=True, non_negotiable=True,
                         confirmed=True, constraint=extra.get("constraint") or infer_constraint(extra["text"], cat))
         db.add(r)
+    if "requirements" not in data and not any(r.non_negotiable for r in reqs.values()):
+        for r in reqs.values():  # "approve - confirm as shown" (email / chat): what the list marks (MUST) is non-negotiable, so quotes are checked against it
+            r.non_negotiable = bool(r.mandatory)
     project.requirements_confirmed = True
     audit.log(db, "manager", "requirements_confirmed", project.id, "project", project.id,
               non_negotiables=[r.text for r in reqs.values() if r.non_negotiable] + [e["text"] for e in data.get("extra", [])],
@@ -88,13 +91,18 @@ def decide(db: Session, approval_id: int, decision: str, by: str, data: dict | N
         project.vendor_source = mode
     elif ap.type in EMAIL_TYPES or ap.type == "outreach_batch":
         ids = ap.payload.get("email_ids", [])
+        explicit = "approved_email_ids" in data
         approved_ids = set(data.get("approved_email_ids", ids)) if decision == "approved" else set()
         for e in db.scalars(select(OutreachEmail).where(OutreachEmail.id.in_(ids))):
             if e.status != "draft":
                 continue
             if e.id in approved_ids:
                 if not e.to_email:
-                    raise ApprovalError(f"email #{e.id} has no recipient, add the vendor's email first")
+                    if explicit:
+                        raise ApprovalError(f"email #{e.id} has no recipient, add the vendor's email first")
+                    e.status, e.error = "rejected", "No email address found for this vendor: add one and redraft"  # "approve all" skips it
+                    approved_ids.discard(e.id)
+                    continue
                 e.status = "approved"
             else:
                 e.status = "rejected"

@@ -1,5 +1,5 @@
 "use strict";
-/* GMT Procurement AI dashboard - vanilla JS, served by FastAPI at "/". API is same-origin under /api. */
+/* Your Procurement Partner dashboard - vanilla JS, served by FastAPI at "/". API is same-origin under /api. */
 const $ = (s, e = document) => e.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const tok = { get api() { return localStorage.gmt_api || ""; }, get legal() { return localStorage.gmt_legal || ""; } };
@@ -27,7 +27,7 @@ async function api(path, method = "GET", body, extra = {}) {
   if (!r.ok) {
     let m = r.statusText;
     try { const j = await r.json(); m = niceError(j.detail ?? j); } catch (e) {}
-    throw new Error(m);
+    const err = new Error(m); err.status = r.status; throw err;
   }
   return r.json();
 }
@@ -39,6 +39,11 @@ async function upload(path, file, fields = {}) {
   if (!r.ok) { let m = r.statusText; try { m = niceError((await r.json()).detail); } catch (e) {} throw new Error(m); }
   return r.json();
 }
+
+const loginCard = (note) => `<div class="home"><div class="row topbar"><div class="brand"><span class="logo">P</span><strong>Your Procurement Partner</strong></div></div>
+  <div class="card hero-lg"><h1>Welcome back</h1><p class="muted">Enter your access token to open your procurement workspace.</p>
+  ${note ? banner(esc(note), "warn") : ""}
+  <div class="row"><input id="tok-in" type="password" autocomplete="current-password" placeholder="Access token" style="flex:1"><button class="lg" data-a="saveTok">Sign in</button></div></div></div>`;
 
 const S = { pid: null, tab: "Overview", msg: null, tmp: {}, busy: false };
 const flash = (text, c = "info") => { const m = (S.msg = { text, c }); render(true); setTimeout(() => { if (S.msg === m) { S.msg = null; render(false); } }, 9000); };
@@ -79,8 +84,11 @@ async function render(force) {
   rendering = true;
   try {
     const html = S.pid ? await projectPage() : await homePage();
+    if (!force && html === S.lastHtml) return;  // nothing changed: leave the page alone (no flicker, no replayed animations)
     const sc = window.scrollY, ds = ($(".drawer-body") || {}).scrollTop || 0;
-    $("#app").className = S.pid ? "shell" : "wrap";
+    const animKey = `${S.pid}|${S.drawer}|${S.popKey}`;
+    const same = S.lastAnim === animKey; S.lastAnim = animKey; S.lastHtml = html;
+    $("#app").className = (S.pid ? "shell" : "wrap") + (same ? " still" : "");  // entrance animations only the first time something appears
     $("#app").innerHTML = html;
     window.scrollTo(0, sc);
     const c = $(".chat"); if (c) c.scrollTop = c.scrollHeight;
@@ -88,7 +96,7 @@ async function render(force) {
     if (S.pid && S.guide) voiceAutoAdvance(S.guide);
   } catch (e) {
     $("#app").className = "wrap";
-    $("#app").innerHTML = banner("Error: " + esc(e.message), "err");
+    $("#app").innerHTML = e.status === 401 ? loginCard(tok.api ? "That access token was not accepted. Please try again." : "") : banner("Error: " + esc(e.message), "err");
   } finally { rendering = false; }
 }
 setInterval(() => render(false), 5000);
@@ -98,20 +106,22 @@ async function homePage() {
   const ents = Object.entries(health.integrations), live = ents.filter(([, v]) => v).length;
   const integ = ents.map(([k, v]) => badge(`${k.replace("_", " ")}: ${v ? "live" : "off"}`, v ? "ok" : "gray")).join(" ");
   return `<div class="home">
-  <div class="row topbar"><div class="brand"><span class="logo">P</span><strong>Procure</strong></div><span class="right"></span>${micTop()}</div>
+  <div class="row topbar"><div class="brand"><span class="logo">P</span><strong>Your Procurement Partner</strong></div><span class="right"></span>${micTop()}</div>
   ${S.msg ? banner(esc(S.msg.text), S.msg.c) : ""}
-  <div class="card hero-lg"><h1>What would you like to buy?</h1>
-    <div class="row"><input id="np-name" style="flex:1" placeholder="e.g. Industrial pumps for the new unit"><button class="lg" data-a="createProject">Get started</button></div>
+  <div class="card hero-lg"><h1>Source the right supplier, with confidence.</h1><p class="muted" style="margin:-4px 0 14px">Name your purchase and your Procurement Partner will take it from specification to contract, with you approving every decision.</p>
+    <div class="row"><input id="np-name" style="flex:1" placeholder="Name your purchase, e.g. Biomethane compressor package"><button class="lg" data-a="createProject">Get started</button></div>
 </div>
-  ${projects.length ? `<h3 class="sect">Your purchases</h3><div class="plist">${projects.map((p) => { const i = Math.max(0, STEPS.findIndex((s) => s.stage === p.stage)); return `<a class="pcard" href="#/p/${p.id}">
-    <div class="row"><strong>${esc(p.name)}</strong>${p.pending_approvals ? badge("needs you", "warn") : p.stage === "closed" ? badge("done", "ok") : ""}</div>
+  ${projects.length ? `<h3 class="sect">Your purchases</h3><div class="plist">${projects.map((p) => { const i = Math.max(0, STEPS.findIndex((s) => s.stage === p.stage)); return `<div class="pcard"><a class="plink" href="#/p/${p.id}">
+    <div class="row"><strong>${esc(p.name)}</strong> ${badge("GMT-P" + p.id, "")}${p.pending_approvals ? badge("needs you", "warn") : p.stage === "closed" ? badge("completed", "ok") : ""}</div>
     <div class="small muted">${esc(p.status)}</div><div class="bar" style="margin-top:8px"><div style="width:${Math.round(((i + 1) / STEPS.length) * 100)}%"></div></div>
-    <div class="small muted" style="margin-top:4px">Step ${i + 1} of ${STEPS.length}: ${esc(STEPS[i].label)}</div></a>`; }).join("")}</div>` : ""}
+    <div class="small muted" style="margin-top:4px">Step ${i + 1} of ${STEPS.length}: ${esc(STEPS[i].label)}</div></a>
+    ${projActions(p)}</div>`; }).join("")}</div>` : ""}
   <details class="foot"><summary>Connections (${live} of ${ents.length} live)</summary><div class="pill-row" style="margin-top:8px">${integ}</div>
   <button class="ghost sm" data-a="tokens">Access tokens</button></details></div>`;
 }
 
-const micTop = () => `<button class="mic-top ${V.on ? "on" : ""}" data-a="voice" title="${V.supported ? "Talk to Procure" : "Voice needs Chrome or Edge"}"><span class="mi">🎙</span><span>${V.on ? (V.speaking ? "Speaking" : V.busy ? "Thinking" : V.listening ? "Listening" : "Voice on") : "Talk"}</span></button>`;
+const projActions = (p) => `<div class="pactions"><button class="ghost sm" data-a="editProject" data-id="${p.id}" data-name="${esc(p.name)}">Edit</button>${p.stage === "closed" ? "" : `<button class="ghost sm ok-t" data-a="completeProject" data-id="${p.id}">Completed</button>`}<button class="ghost sm del" data-a="deleteProject" data-id="${p.id}" data-name="${esc(p.name)}">Delete</button></div>`;
+const micTop = () => `<button class="mic-top ${V.on ? "on" : ""}" data-a="voice" title="${V.supported ? "Talk to your Procurement Partner" : "Voice needs Chrome or Edge"}"><span class="mi">🎙</span><span>${V.on ? (V.speaking ? "Speaking" : V.busy ? "Thinking" : V.listening ? "Listening" : "Voice on") : "Talk"}</span></button>`;
 
 function humanize(a) {
   const m = { project_created: "Project started", document_uploaded: "Document added", requirements_extracted: "Requirements read", vendors_discovered: "Suppliers found", vendor_list_imported: "Supplier list imported",
@@ -142,7 +152,7 @@ async function projectPage() {
       <button class="pop-x" data-a="popClose" aria-label="Dismiss">✕</button></div>`;
   return `
   <aside class="rail">
-    <a class="brand" href="#/"><span class="logo">P</span><div><strong>Procure</strong><div class="small muted">AI procurement employee</div></div></a>
+    <a class="brand" href="#/"><span class="logo">P</span><div><strong>Your Procurement Partner</strong><div class="small muted">AI procurement employee</div></div></a>
     <div class="me"><div class="avatar"><span class="dot ${pend.length ? "wait" : closed ? "done" : "work"}"></span>P</div>
       <div><div class="small muted">${pend.length ? "Waiting for you" : closed ? "Finished" : "Working on it"}</div><div class="me-status">${esc(p.status)}</div></div></div>
     <div class="steps">${STEPS.map((s, i) => { const st = closed || i < cur ? "done" : i === cur ? "cur" : "todo"; return `<button class="step ${st}" data-a="openStep" data-i="${i}">
@@ -152,7 +162,7 @@ async function projectPage() {
 
   <main class="center">
     <div class="topline"><a href="#/" class="back">← All purchases</a><span class="right"></span>${micTop()}</div>
-    <h1 class="ptitle">${esc(p.name)}</h1>
+    <div class="ptitle-row"><h1 class="ptitle">${esc(p.name)} <span class="muted" style="font-size:14px" title="Mention this ID in any email to the AI to ask about this project">GMT-P${p.id}</span></h1>${projActions(p)}</div>
     ${S.msg ? banner(esc(S.msg.text), S.msg.c) : ""}
     ${p.legal_act_status === "unconfirmed" && p.legal_act_gate ? banner("Legal must confirm the Procurement Act 2023 applies before suppliers can be contacted.", "warn") : ""}
     <div class="card hero2">
@@ -163,15 +173,15 @@ async function projectPage() {
       ${p.final_status ? banner(esc(p.final_status), "ok") : ""}
     </div>
     ${other.map((a) => approvalCard(a, p)).join("")}
-    <div class="chips"><div class="chip"><b>${vs.length}</b><span>suppliers</span></div><div class="chip"><b>${sent}</b><span>emails sent</span></div><div class="chip"><b>${resp.length}</b><span>quotes in</span></div>
+    <div class="chips"><div class="chip"><i>🏭</i><b>${vs.length}</b><span>suppliers</span></div><div class="chip"><i>✉️</i><b>${sent}</b><span>emails sent</span></div><div class="chip"><i>📥</i><b>${resp.length}</b><span>quotes in</span></div>
       </div>
     ${popup}
   </main>
 
   <aside class="assist">
-    <div class="a-head"><div class="avatar sm">P</div><div><strong>Procure</strong><div class="small muted">Chat</div></div></div>
+    <div class="a-head"><div class="avatar sm">P</div><div><strong>Your Procurement Partner</strong><div class="small muted">Chat</div></div></div>
     <div class="chat">${chatMsgs.map((m) => `<div class="msg ${m.role}">${esc(m.content)}</div>`).join("")}</div>
-    <div class="a-in"><input id="chat-in" placeholder="Type to Procure…"><button data-a="chat">Send</button></div>
+    <div class="a-in"><input id="chat-in" placeholder="Message your Procurement Partner…"><button data-a="chat">Send</button></div>
   </aside>
 
   ${S.drawer ? `<div class="scrim" data-a="closeDrawer"></div><section class="drawer"><div class="drawer-head"><h2>${esc(TABLABEL[S.drawer])}</h2>
@@ -225,7 +235,7 @@ function startVoice() {
   if (!V.supported) { flash("Voice needs Chrome or Edge. You can still type to me.", "warn"); return; }
   V.on = true; render(true);
   S.guideKey = S.guide ? S.guide.key + S.guide.stage : undefined;
-  speak("Hi, I'm Procure. I'll walk you through this. " + (S.guide ? S.guide.say : ""), listen);
+  speak("Hi, I'm your Procurement Partner. I'll walk you through this. " + (S.guide ? S.guide.say : ""), listen);
 }
 function stopVoice() { V.on = false; micLabel(); V.busy = false; V.speaking = false; try { V.rec && V.rec.abort(); } catch (e) {} if (window.speechSynthesis) speechSynthesis.cancel(); }
 function voiceAutoAdvance(g) {  // a new question arrived (e.g. emails drafted): ask it out loud
@@ -305,7 +315,7 @@ TAB.Vendors = async (p) => {
   
   <div class="row"><input id="vsheet" style="flex:1" placeholder="…or a Google Sheet URL"><button data-a="sheetVendors">Import</button></div></div>
   <div class="card"><h2>No list? Discover vendors</h2>
-  <button data-a="discover">Discover vendors</button><h3 style="margin-top:14px">Add one manually</h3>
+  <select id="region" title="Where to look for suppliers"><option value="uk">UK only</option><option value="europe">UK + Europe</option><option value="global">Worldwide</option></select> <button data-a="discover">Discover vendors</button><h3 style="margin-top:14px">Add one manually</h3>
   <div class="row"><input id="nv-name" placeholder="Company" style="flex:2"><input id="nv-web" placeholder="Website" style="flex:2"><input id="nv-mail" placeholder="Email" style="flex:2"><button data-a="addVendor">Add</button></div></div></div>
   <div class="card"><h2>Ranked vendors</h2>${vs.length ? "" : ''}
   <table><thead><tr><th>#</th><th>Vendor</th><th>Status</th><th>Score</th>${CRIT.map((c) => `<th>${c.slice(0, 5)}</th>`).join("")}<th>Missing</th><th></th></tr></thead><tbody>
@@ -327,9 +337,14 @@ TAB.Outreach = async (p) => {
   const st = p.setup;
   const L = { requirements_confirmed: "Requirements & sharing confirmed", gmail_connected: "Gmail connected (Maton)", template: "Email template", signature: "Company signature", nda_answered: "NDA question answered", nda_cleared_for_documents: "NDA signed (if required, before documents are shared)", legal_act_confirmed: "Legal confirmed Procurement Act 2023 applicability" };
   const batch = p.pending_approvals.some((a) => a.type === "outreach_batch");
-  return `${!st.maton_live ? banner("Maton is not configured: sends are simulated and recorded only. Set MATON_API_KEY to send real emails.", "warn") : ""}
+  return `${!st.maton_live ? banner("No client Maton key is saved for this project: sends are simulated and recorded only. Paste the client Maton API key under Connect your Gmail to send real emails.", "warn") : ""}
+  ${p.manager_email_verified ? "" : `<div class="card"><h2>Confirm your email</h2><p class="small muted">Any email address works. I send a code to it through AgentMail; once confirmed I send you approvals and progress there and you can reply to me.</p>
+  <div class="row"><input id="owner-email" style="flex:1" placeholder="you@yourcompany.com" value="${esc(p.manager_email)}"><button data-a="sendCode">Send code</button></div>
+  <div class="row" style="margin-top:8px"><input id="owner-code" style="flex:1" placeholder="6-digit code from the email"><button data-a="confirmCode">Confirm</button></div></div>`}
   ${batch ? banner('Email drafts are waiting for your approval. <button class="sm" data-a="tab" data-t="Review">Review &amp; approve</button>', "warn") : ""}
   <div class="grid2"><div class="card"><h2>Outreach setup</h2><table><tbody>${Object.entries(st.checks).map(([k, ok]) => `<tr><td>${L[k] || k}</td><td>${badge(ok ? "done" : "needed", ok ? "ok" : "bad")}</td></tr>`).join("")}</tbody></table>
+  ${p.gmail_key_set ? "" : (p.gmail_previous || []).map((o) => `<div class="banner warn">You connected <strong>${esc(o.gmail_address)}</strong> on <em>${esc(o.project_name)}</em>. Use the same Gmail for this purchase? <button class="sm" data-a="reuseGmail" data-from="${o.project_id}" data-addr="${esc(o.gmail_address)}">Yes, use it</button></div>`).join("")}
+  <div class="col" style="margin-top:12px"><label>Client Maton API key (this purchase only${p.gmail_key_set ? ", saved: ends " + esc(p.gmail_key_ends_with) : ""})</label><input id="gmail-key" type="password" autocomplete="off" placeholder="${p.gmail_key_set ? "leave blank to keep the saved key" : "paste the client's Maton API key"}"></div>
   <div class="col" style="margin-top:12px"><label>Connect your Gmail</label><div class="row"><input id="gmail" style="flex:1" placeholder="your Gmail address" value="${esc(p.gmail_address)}"><button data-a="gmail">${p.gmail_connected ? "Reconnect" : "Connect"}</button></div>
   <span class="small muted">Only threads started by this system are ever read.</span></div>
   </div>
@@ -373,6 +388,8 @@ TAB.Compare = async (p) => {
     ["Non-negotiables", (v) => badge(v.compliant ? "all met / no failure" : "FAILS", v.compliant ? "ok" : "bad")], ["Previous GMT vendor", (v) => (v.previous_relationship ? "Yes" : "No")],
     ["Pros", (v) => li(v.pros)], ["Cons", (v) => li(v.cons)], ["Risks / open items", (v) => li(v.risks)]];
   return `<div class="card"><h2>AI recommendation</h2><p>${esc(c.recommendation.summary)}</p>
+  <button class="ghost" data-a="researchRep">Research public reputation of the shortlist</button>
+  <button class="ghost" data-a="exportXlsx">Download vendor ranking (Excel)</button>
   ${p.stage === "monitoring" ? '<button data-a="prepSel">Start vendor selection</button>' : ""}${p.stage === "selection" && !p.selected_vendor_id ? '<button class="ghost" data-a="resumeMon">Not ready, keep collecting offers</button>' : ""}</div>
   ${vs.length ? `<div class="card" style="overflow-x:auto"><h2>Side-by-side comparison</h2>${c.non_negotiables.length ? `` : ""}
   <table class="cmp"><thead><tr><th></th>${vs.map((v) => `<th>${esc(v.name)}${v.vendor_id === c.recommendation.vendor_id ? " " + badge("AI top pick", "ok") : ""}${v.vendor_id === p.selected_vendor_id ? " " + badge("selected", "ok") : ""}</th>`).join("")}</tr></thead><tbody>
@@ -413,9 +430,14 @@ const ACT = {
   openStep: (el) => { S.drawer = STEPS[+el.dataset.i].tabs[0]; render(true); },
   voice: () => { V.on ? (stopVoice(), render(true)) : startVoice(); },
   say: async (el) => { await api(`/projects/${pid()}/chat`, "POST", { message: el.dataset.say }); render(true); },
-  saveEmail: guard(async () => { await api(`/projects/${pid()}/settings`, "PATCH", { manager_email: val("owner-email") }); flash("Saved, I will email you here.", "ok"); }),
+  sendCode: guard(async () => { const r = await api(`/projects/${pid()}/manager-email`, "POST", { email: val("owner-email") }); flash(r.verified ? "That email is already confirmed." : "I emailed you a code. Reply to that email with it, or type it here.", "ok"); render(true); }),
+  confirmCode: guard(async () => { await api(`/projects/${pid()}/manager-email/confirm`, "POST", { code: val("owner-code") }); flash("Email confirmed. I will email you approvals and progress.", "ok"); render(true); }),
+  saveTok: () => { localStorage.gmt_api = (val("tok-in") || "").trim(); render(true); },
   tokens: () => { const a = prompt("API token (leave blank if none)", tok.api); if (a !== null) localStorage.gmt_api = a; const l = prompt("Legal token (GMT legal team only)", tok.legal); if (l !== null) localStorage.gmt_legal = l; render(true); },
-  createProject: async () => { if (val("np-name").trim().length < 2) { flash("Please type what you are buying first.", "warn"); return; } const p = await api("/projects", "POST", { name: val("np-name") }); location.hash = `#/p/${p.id}`; },
+  editProject: guard(async (el) => { const n = prompt("Rename this purchase", el.dataset.name); if (n === null) return; if (n.trim().length < 2) { flash("Name must be at least 2 characters.", "warn"); return; } await api(`/projects/${el.dataset.id}`, "PATCH", { name: n.trim() }); render(true); }),
+  completeProject: guard(async (el) => { if (!confirm("Mark this purchase as completed?")) return; await api(`/projects/${el.dataset.id}/complete`, "POST"); render(true); }),
+  deleteProject: guard(async (el) => { if (!confirm(`Permanently delete "${el.dataset.name}" and all its documents, suppliers and emails? This cannot be undone.`)) return; await api(`/projects/${el.dataset.id}`, "DELETE"); if (S.pid == el.dataset.id) location.hash = "#/"; else render(true); }),
+  createProject: async () => { if (val("np-name").trim().length < 2) { flash("Please enter a name for this purchase first.", "warn"); return; } const p = await api("/projects", "POST", { name: val("np-name") }); location.hash = `#/p/${p.id}`; },
   decide: async (el) => { await api(`/approvals/${el.dataset.id}/decide`, "POST", { decision: el.dataset.d }); render(true); },
   approveEmails: async (el) => {
     const a = (await api(`/projects/${pid()}/approvals`)).find((x) => x.id == el.dataset.id);
@@ -429,7 +451,7 @@ const ACT = {
     await api(`/approvals/${a.id}/decide`, "POST", { decision: "approved", data: { approved_email_ids: ids } });
     flash(`Approved ${ids.length} email(s). Sending with a 2 to 3 s gap…`, "ok");
   },
-  discover: async () => { flash("Finding suppliers for you, this takes about two minutes. You can keep chatting meanwhile."); const r = await api(`/projects/${pid()}/vendors/discover`, "POST"); S.drawer = "Vendors"; flash(`Discovered ${r.added} vendors, enriched ${r.enriched}. ${r.warnings.join(" ")}`, r.added ? "ok" : "warn"); },
+  discover: async () => { flash("Finding suppliers for you, this takes about two minutes. You can keep chatting meanwhile."); const r = await api(`/projects/${pid()}/vendors/discover?region=${document.getElementById("region")?.value || "uk"}`, "POST"); S.drawer = "Vendors"; flash(`Discovered ${r.added} vendors, enriched ${r.enriched}. ${r.warnings.join(" ")}`, r.added ? "ok" : "warn"); },
   chat: async () => { const t = val("chat-in").trim(); if (!t) return; await api(`/projects/${pid()}/chat`, "POST", { message: t }); render(true); },
   sheetDoc: async () => { await api(`/projects/${pid()}/documents/google-sheet`, "POST", { url: val("sheet-url"), kind: "technical" }); render(true); },
   toggleShare: async (el) => { await api(`/documents/${el.dataset.id}`, "PATCH", { approved_for_sharing: el.dataset.v === "true" }); render(true); },
@@ -450,11 +472,23 @@ const ACT = {
   vMail: async (el) => { await api(`/vendors/${el.dataset.id}`, "PATCH", { email: val("v-mail-" + el.dataset.id) }); flash("Email saved.", "ok"); },
   vStatus: async (el) => { await api(`/vendors/${el.dataset.id}`, "PATCH", { status: el.dataset.s }); render(true); },
   rescore: async () => { await api(`/projects/${pid()}/vendors/rescore`, "POST"); render(true); },
-  gmail: async () => { const r = await api(`/projects/${pid()}/outreach/connect-gmail`, "POST", { address: val("gmail") }); flash(r.simulated ? "Connected in SIMULATED mode (Maton not configured, nothing will really be sent)." : "Connected: " + r.address, "ok"); },
+  gmail: async () => { const r = await api(`/projects/${pid()}/outreach/connect-gmail`, "POST", { address: val("gmail"), api_key: val("gmail-key") }); flash(r.simulated ? "Connected in SIMULATED mode (no client Maton key saved, nothing will really be sent)." : "Connected: " + r.address, "ok"); render(true); },
+  reuseGmail: guard(async (el) => { if (!confirm(`Use ${el.dataset.addr} (and its saved Maton key) for this purchase too?`)) return; await api(`/projects/${pid()}/outreach/gmail-reuse`, "POST", { from_project_id: +el.dataset.from, confirm: true }); flash("Gmail connected from your earlier purchase.", "ok"); render(true); }),
   saveTpl: async () => { await api(`/projects/${pid()}/settings`, "PATCH", { email_template: val("tpl"), signature: val("sig") }); flash("Saved.", "ok"); },
   genTpl: async () => { await api(`/projects/${pid()}/outreach/template/generate`, "POST"); render(true); },
   openEmail: (el) => { S.tmp.email = S.tmp.email == el.dataset.id ? null : +el.dataset.id; render(true); },
   worker: async (el) => { flash("Running worker…"); await api(`/projects/${pid()}/workers/${el.dataset.w}/run`, "POST"); flash("Worker run finished.", "ok"); },
+  researchRep: async () => { flash("Searching the public web for the shortlisted vendors…", "ok"); const r = await api(`/projects/${pid()}/vendors/research-reputation`, "POST"); flash("Done: " + Object.entries(r.researched).map(([n, k]) => n + " " + k).join(", "), "ok"); },
+  exportXlsx: async () => {
+    const h = tok.api ? { Authorization: "Bearer " + tok.api } : {};
+    const r = await fetch(`/api/projects/${pid()}/export.xlsx`, { headers: h });
+    if (!r.ok) { flash("Export failed", "bad"); return; }
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(await r.blob());
+    a.download = (r.headers.get("Content-Disposition") || "").split('filename="')[1]?.replace('"', "") || "vendor_ranking.xlsx";
+    a.click();
+    flash("Excel saved to your downloads and to storage", "ok");
+  },
   prepSel: async () => { await api(`/projects/${pid()}/prepare-selection`, "POST"); S.drawer = "Compare"; flash("Preparing comparison…", "ok"); },
   resumeMon: async () => { await api(`/projects/${pid()}/resume-monitoring`, "POST"); render(true); },
   saveBounds: async () => { await api(`/projects/${pid()}/negotiation`, "PUT", { approved: chk("b-ap"), topics: [...document.querySelectorAll(".b-topic:checked")].map((c) => c.dataset.t), max_discount_pct: +val("b-disc"), max_rounds: +val("b-rounds"), auto_send: chk("b-auto") }); flash("Boundaries saved and logged.", "ok"); },
@@ -472,7 +506,7 @@ document.addEventListener("click", (e) => {
   if (dz) { const fp = $("#filepick"); fp.onchange = () => { handleFiles(dz.dataset.drop, [...fp.files]); fp.value = ""; }; fp.click(); }
 });
 document.addEventListener("change", (e) => { const el = e.target; if (el.matches("input[data-a]") && el.type === "checkbox") guard(ACT[el.dataset.a])(el); });
-document.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.id === "chat-in") guard(ACT.chat)(e.target); });
+document.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.id === "chat-in") guard(ACT.chat)(e.target); if (e.key === "Enter" && e.target.id === "tok-in") ACT.saveTok(); });
 document.addEventListener("dragover", (e) => { const dz = e.target.closest(".dz"); if (dz) { e.preventDefault(); dz.classList.add("over"); } });
 document.addEventListener("dragleave", (e) => { const dz = e.target.closest(".dz"); if (dz) dz.classList.remove("over"); });
 document.addEventListener("drop", (e) => { const dz = e.target.closest(".dz"); if (dz) { e.preventDefault(); dz.classList.remove("over"); handleFiles(dz.dataset.drop, [...e.dataTransfer.files]); } });

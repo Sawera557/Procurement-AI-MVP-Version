@@ -86,6 +86,14 @@ def check_can_send(db: Session, project: Project, email: OutreachEmail, *, auto_
     vendor = db.get(Vendor, email.vendor_id)
     if not vendor or vendor.project_id != project.id:
         raise GuardrailError("vendor does not belong to this project")
+    if not project.gmail_connected:
+        raise GuardrailError("Gmail is not connected for this project")
+    if email.kind == "outreach":
+        from .services import blockers
+        if not blockers.budget_confirmed(db, project):
+            raise GuardrailError("the manager has not confirmed the budget")
+        if not project.competing_quotes_configured:
+            raise GuardrailError("the competing-quotes policy has not been configured")
     if email.status not in ("approved",):
         raise GuardrailError(f"email #{email.id} is '{email.status}', not approved")
     if auto_within_bounds:

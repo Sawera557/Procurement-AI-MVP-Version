@@ -7,10 +7,26 @@ from sqlalchemy.orm import Session
 from ..models import Requirement, Vendor, VendorResponse
 
 CERT_PATTERN = re.compile(
-    r"\b(ISO\s?\d{4,5}(?::\d{4})?|CE\b|UL\b|IEC\s?\d{3,6}|ASME|API\s?\d+[A-Z]?|OHSAS\s?\d+|RoHS|REACH|ATEX|SOC\s?2|PCI[- ]DSS)",
+    r"\b(ISO\s?\d{4,5}(?::\d{4})?|CE\b|UL\b|IEC\s?\d{3,6}|IECEx|PED\b|ASME|API\s?\d+[A-Z]?|OHSAS\s?\d+|RoHS|REACH|ATEX|SOC\s?2|PCI[- ]DSS)",
     re.I)
 MONEY = re.compile(r"(?:USD|US\$|\$|EUR|€|GBP|£|AED|PKR|Rs\.?)\s?([\d,]+(?:\.\d+)?)\s?(k|m|million)?", re.I)
 DURATION = re.compile(r"(\d+(?:\.\d+)?)\s*[- ]?\s*(day|week|month|year)s?", re.I)
+
+
+# Indicative rates into GBP, used only to RANK quotes that arrive in different currencies. Override in code/config with
+# live rates before relying on absolute values; the manager always sees the original currency.
+FX_TO_GBP = {"GBP": 1.0, "USD": 0.79, "EUR": 0.85, "AED": 0.215, "PKR": 0.0028, "CHF": 0.89, "DKK": 0.114, "SEK": 0.075,
+             "NOK": 0.074, "CAD": 0.58, "AUD": 0.52, "INR": 0.0094, "JPY": 0.0052, "CNY": 0.109}
+
+
+def price_gbp(data: dict) -> float | None:
+    """Quoted price converted to GBP for comparison; None if absent or the currency is unknown."""
+    p = data.get("price")
+    if not isinstance(p, (int, float)) or p <= 0:
+        return None
+    cur = str(data.get("currency") or "").upper() or "GBP"
+    rate = FX_TO_GBP.get(cur)
+    return round(p * rate, 2) if rate else None
 
 
 def _to_days(n: float, unit: str) -> int:
@@ -97,7 +113,8 @@ _WARRANTY_KW = re.compile(r"warrant|guarantee", re.I)
 
 def classify_duration(text: str, m: re.Match) -> str | None:
     """Is this duration about delivery or warranty? Nearest keyword before the number wins, else a short look after."""
-    before = text[max(0, m.start() - 45): m.start()]
+    sentence_break = r"[.!?;]\s+|\n"
+    before = re.split(sentence_break, text[max(0, m.start() - 60): m.start()])[-1]  # same sentence only
     best, kind = -1, None
     for rx, k in ((_DELIVERY_KW, "delivery"), (_WARRANTY_KW, "warranty")):
         for hit in rx.finditer(before):
@@ -105,7 +122,7 @@ def classify_duration(text: str, m: re.Match) -> str | None:
                 best, kind = hit.start(), k
     if kind:
         return kind
-    after = text[m.end(): m.end() + 18]
+    after = re.split(sentence_break, text[m.end(): m.end() + 24])[0]
     if _WARRANTY_KW.search(after):
         return "warranty"
     if _DELIVERY_KW.search(after):

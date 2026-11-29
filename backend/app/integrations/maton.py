@@ -1,7 +1,10 @@
-"""Maton gateway client (Gmail, Google Drive, Google Sheets on the manager's connected Google account).
+"""Maton gateway client (Gmail, Google Drive, Google Sheets).
 
-Maton proxies native Google APIs: {gateway}/{app}/{native path}. When MATON_API_KEY is not set the client runs
-in *simulated* mode: nothing leaves the machine, sends are recorded and flagged `simulated`.
+Maton proxies native Google APIs: {gateway}/{app}/{native path}. Two keys with strictly separate jobs:
+  * the client's own key, held PER PROJECT (see services/maton_keys.py), is used for Gmail only: outreach, replies, negotiation.
+  * MATON_API_KEY (platform account) is used for Drive and Sheets only: file storage and the activity log.
+The key is chosen from the app being called, so Gmail can never go out on the platform key, and the client key never
+touches Drive/Sheets. With no client key the Gmail side runs in *simulated* mode: nothing leaves the machine.
 """
 import base64
 import json
@@ -21,14 +24,26 @@ class MatonError(Exception):
 
 
 def live() -> bool:
+    """Platform key present (Drive / Sheets)."""
     return bool(get_settings().maton_api_key)
 
 
-def _headers() -> dict:
+def gmail_live(creds: dict | None) -> bool:
+    """This project has its own client key (Gmail only). Deliberately no fallback to the platform key or another project."""
+    return bool(creds and creds.get("key"))
+
+
+def _headers(app: str = "", creds: dict | None = None) -> dict:
     s = get_settings()
-    h = {"Authorization": f"Bearer {s.maton_api_key}"}
-    if s.maton_connection_id:
-        h["Maton-Connection"] = s.maton_connection_id
+    if app == "google-mail":
+        if not gmail_live(creds):
+            raise MatonError("No Maton key is saved for this project's Gmail.")
+        key, conn = creds["key"], creds.get("conn", "")
+    else:
+        key, conn = s.maton_api_key, s.maton_connection_id
+    h = {"Authorization": f"Bearer {key}"}
+    if conn:
+        h["Maton-Connection"] = conn
     return h
 
 
@@ -37,17 +52,18 @@ def _url(app: str, path: str) -> str:
 
 
 def _req(method: str, app: str, path: str, **kw):
-    r = httpx.request(method, _url(app, path), headers={**_headers(), **kw.pop("headers", {})}, timeout=60, **kw)
+    creds = kw.pop("creds", None)
+    r = httpx.request(method, _url(app, path), headers={**_headers(app, creds), **kw.pop("headers", {})}, timeout=60, **kw)
     if r.status_code >= 400:
         raise MatonError(f"Maton {app} {method} {path} -> {r.status_code}: {r.text[:300]}")
     return r.json() if r.content else {}
 
 
 # ---------------------------------------------------------------- Gmail
-def gmail_profile() -> dict:
-    if not live():
+def gmail_profile(creds: dict | None) -> dict:
+    if not gmail_live(creds):
         return {"emailAddress": "", "simulated": True}
-    return _req("GET", "google-mail", "gmail/v1/users/me/profile")
+    return _req("GET", "google-mail", "gmail/v1/users/me/profile", creds=creds)
 
 
 def build_mime(sender: str, to: str, subject: str, body: str, in_reply_to: str = "") -> str:
@@ -63,23 +79,23 @@ def build_mime(sender: str, to: str, subject: str, body: str, in_reply_to: str =
     return base64.urlsafe_b64encode(m.as_bytes()).decode()
 
 
-def gmail_send(sender: str, to: str, subject: str, body: str, thread_id: str = "") -> dict:
+def gmail_send(creds: dict | None, sender: str, to: str, subject: str, body: str, thread_id: str = "") -> dict:
     """Returns {"id", "threadId", "simulated"}."""
-    if not live():
+    if not gmail_live(creds):
         return {"id": f"sim-msg-{uuid.uuid4().hex[:12]}", "threadId": thread_id or f"sim-thread-{uuid.uuid4().hex[:12]}",
                 "simulated": True}
     payload = {"raw": build_mime(sender, to, subject, body)}
     if thread_id:
         payload["threadId"] = thread_id
-    res = _req("POST", "google-mail", "gmail/v1/users/me/messages/send", json=payload)
+    res = _req("POST", "google-mail", "gmail/v1/users/me/messages/send", json=payload, creds=creds)
     return {"id": res.get("id", ""), "threadId": res.get("threadId", ""), "simulated": False}
 
 
-def gmail_get_thread(thread_id: str) -> list[dict]:
+def gmail_get_thread(creds: dict | None, thread_id: str) -> list[dict]:
     """Fetch ONE approved thread by id (never searches the mailbox). Returns normalized messages."""
-    if not live() or thread_id.startswith("sim-"):
+    if not gmail_live(creds) or thread_id.startswith("sim-"):
         return []
-    res = _req("GET", "google-mail", f"gmail/v1/users/me/threads/{thread_id}", params={"format": "full"})
+    res = _req("GET", "google-mail", f"gmail/v1/users/me/threads/{thread_id}", params={"format": "full"}, creds=creds)
     return [_normalize_gmail(m) for m in res.get("messages", [])]
 
 
@@ -106,8 +122,8 @@ def _normalize_gmail(m: dict) -> dict:
             "label_ids": m.get("labelIds", [])}
 
 
-def gmail_get_attachment(message_id: str, attachment_id: str) -> bytes:
-    res = _req("GET", "google-mail", f"gmail/v1/users/me/messages/{message_id}/attachments/{attachment_id}")
+def gmail_get_attachment(creds: dict | None, message_id: str, attachment_id: str) -> bytes:
+    res = _req("GET", "google-mail", f"gmail/v1/users/me/messages/{message_id}/attachments/{attachment_id}", creds=creds)
     data = res.get("data", "")
     return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
 
@@ -128,7 +144,7 @@ def drive_upload(filename: str, content: bytes, mime: str, folder_id: str = "") 
 
 
 def drive_download(file_id: str) -> bytes:
-    r = httpx.get(_url("google-drive", f"drive/v3/files/{file_id}"), params={"alt": "media"}, headers=_headers(), timeout=120)
+    r = httpx.get(_url("google-drive", f"drive/v3/files/{file_id}"), params={"alt": "media"}, headers=_headers("google-drive"), timeout=120)
     if r.status_code >= 400:
         raise MatonError(f"Maton google-drive download {file_id} -> {r.status_code}: {r.text[:200]}")
     return r.content

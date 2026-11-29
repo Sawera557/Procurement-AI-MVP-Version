@@ -7,6 +7,7 @@ from pathlib import Path
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from . import security
 from .api import public, router
 from .config import get_settings
 from .db import init_db
@@ -19,6 +20,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    security.log_findings()
     from .graph import orchestrator
     orchestrator.graph()  # compile + create checkpoint tables
     workflow.submit(orchestrator.recover_all)  # workflow recovery after restart

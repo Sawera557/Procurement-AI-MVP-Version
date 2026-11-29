@@ -1,6 +1,8 @@
 from functools import lru_cache
 
-from pydantic import AliasChoices, Field
+from urllib.parse import quote
+
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -10,16 +12,27 @@ class Settings(BaseSettings):
     # Core
     # Named PROCURE_DATABASE_URL on purpose: a generic DATABASE_URL in the machine environment (other projects) must not leak in.
     database_url: str = Field("sqlite:///./data/procure.db", validation_alias=AliasChoices("PROCURE_DATABASE_URL"))  # simple default; PostgreSQL URL supported (see .env.example)
+    # Supabase: set SUPABASE_DB_HOST (+ SUPABASE_DB_USER) with SUPABASE_DB_PASSWORD to use its PostgreSQL; the URL is built here so a
+    # password containing @ : / # needs no manual escaping. SUPABASE_URL + SUPABASE_SECRET_KEY enable file storage (STORAGE_BACKEND=supabase).
+    supabase_db_host: str = ""
+    supabase_db_user: str = "postgres"
+    supabase_db_port: int = 5432
+    supabase_db_name: str = "postgres"
+    supabase_db_password: str = ""
+    supabase_url: str = ""
+    supabase_secret_key: str = ""
+    supabase_bucket: str = "procurement-files"
     upload_dir: str = "./data/uploads"
     checkpoint_sqlite_path: str = "./data/checkpoints.sqlite"  # used only when DATABASE_URL is sqlite
     cors_origins: str = "http://localhost:3000"
     api_token: str = ""  # if set, API requires "Authorization: Bearer <token>"
     legal_token: str = ""  # if set, legal decisions require this token
-    dev_mode: bool = True  # enables /api/dev/* simulation endpoints
+    dev_mode: bool = False  # enables /api/dev/* simulation endpoints and tolerates an unset API token (local development only)
     manager_emails: str = ""  # comma-separated emails allowed to talk to the AI over AgentMail
     legal_email: str = ""  # GMT legal team mailbox
     company_name: str = "GMT"
-    require_legal_act_confirmation: bool = False  # gate outreach on Procurement Act 2023 confirmation
+    demo_redirect_email: str = ""  # DEMO ONLY: every vendor email is actually delivered to this one address (subject tagged with the vendor). Empty = off.
+    require_legal_act_confirmation: bool = True  # gate outreach on Procurement Act 2023 confirmation (secure by default)
 
     # LLM
     anthropic_api_key: str = ""
@@ -28,11 +41,21 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.5-flash"
     nvidia_api_key: str = Field("", validation_alias=AliasChoices("NVIDIA_KIMI_API_KEY", "NVIDIA_API_KEY"))
     nvidia_model: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
+    # NVIDIA model pool (OpenAI-compatible, one key serves them all). Checked live 2026-11-28; the catalogue changes, so edit here/in .env.
+    # "fast" models answer in ~1-5 s (extraction, scoring); "strong" models write/reason (requirements, negotiation, summaries).
+    nvidia_fast_models: str = "nvidia/nemotron-3.5-bolt-e4b,poolside/laguna-xs-2.1,nvidia/nemotron-3.5-super-vl-120b-a12b"
+    nvidia_strong_models: str = ("poolside/laguna-xs-2.1,nvidia/nemotron-3.5-bolt-e4b,minimaxai/minimax-m3.1-flash,"
+                                 "nvidia/nemotron-3-ultra-550b-a55b")
+    llm_race: int = 3  # providers asked at the same time; the first good answer wins
+    llm_timeout: float = 20.0
 
-    # Maton (Gmail / Drive / Sheets gateway)
+    # Maton gateway. TWO separate keys, never mixed:
+    #  - The client's own Maton key is entered PER PROJECT in the dashboard (stored encrypted); Gmail only: outreach, replies, negotiation.
+    #  - MATON_API_KEY: the platform key. Used ONLY for Drive storage, Sheets (activity log / vendor import). Never touches Gmail.
     maton_api_key: str = ""
-    maton_gateway_url: str = "https://gateway.maton.ai"
     maton_connection_id: str = ""
+    maton_gateway_url: str = "https://gateway.maton.ai"
+    secrets_key: str = ""  # Fernet key that encrypts per-project Maton keys; if empty a key file is created beside the database
 
     # Storage backend: "local" (default) or "google" = files in ONE Drive folder, activity log in ONE Google Sheet (via Maton).
     # "google" silently degrades to local if MATON_API_KEY or the ids below are missing.
@@ -69,6 +92,27 @@ class Settings(BaseSettings):
     response_worker_minutes: int = 5
     evaluation_worker_minutes: int = 10
     agentmail_poll_minutes: int = 2
+
+    @model_validator(mode="after")
+    def _supabase_url(self):
+        explicit = any(k in __import__("os").environ for k in ("PROCURE_DATABASE_URL",)) or self.database_url != "sqlite:///./data/procure.db"
+        if self.supabase_db_host and self.supabase_db_password and not explicit:
+            self.database_url = (f"postgresql+psycopg://{quote(self.supabase_db_user, safe='.')}:{quote(self.supabase_db_password, safe='')}"
+                                 f"@{self.supabase_db_host}:{self.supabase_db_port}/{self.supabase_db_name}?sslmode=require")
+        return self
+
+    @property
+    def supabase_storage(self) -> bool:
+        return self.storage_backend.lower() == "supabase" and bool(self.supabase_url) and bool(self.supabase_secret_key)
+
+    @field_validator("database_url")
+    @classmethod
+    def _driver(cls, v: str) -> str:
+        """Hosts hand out postgres:// or postgresql:// URLs; this app uses the psycopg 3 driver."""
+        for prefix in ("postgres://", "postgresql://"):
+            if v.startswith(prefix):
+                return "postgresql+psycopg://" + v[len(prefix):]
+        return v
 
     @property
     def is_sqlite(self) -> bool:

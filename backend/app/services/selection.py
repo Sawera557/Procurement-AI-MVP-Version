@@ -52,7 +52,7 @@ def build_comparison(db: Session, project: Project) -> dict:
     if top and llm.available():
         txt = llm.complete("You are a procurement analyst. Be concise and balanced; never decide for the manager.",
                            f"Write a 4-sentence recommendation summary from this comparison (JSON): {rows}\n"
-                           f"Highlight the top choice {top['name']}, the runner-up, and key risks.", 500)
+                           f"Highlight the top choice {top['name']}, the runner-up, and key risks.", 500, tier="strong")
         if txt:
             rec["summary"] = txt.strip()
     return {"non_negotiables": [r.text for r in reqs], "vendors": rows, "recommendation": rec}

@@ -12,7 +12,7 @@ from ..config import get_settings
 from ..guardrails import GuardrailError, check_can_send, find_leaks
 from ..integrations import maton
 from ..models import Approval, Document, EmailMessage, OutreachEmail, Project, Requirement, Vendor
-from . import storage
+from . import blockers, maton_keys, rfq_text, storage
 
 DEFAULT_TEMPLATE = """Subject: Request for Quotation - {{project_name}}
 
@@ -37,9 +37,10 @@ This message is a request for information only and does not constitute a purchas
 
 def auto_setup(db: Session, project: Project) -> None:
     """Do the boring setup without asking: connect the Maton Gmail account, default template and signature."""
-    if not project.gmail_connected and maton.live():
+    creds = maton_keys.creds(db, project.id)
+    if not project.gmail_connected and maton.gmail_live(creds):
         try:
-            addr = maton.gmail_profile().get("emailAddress", "")
+            addr = maton.gmail_profile(creds).get("emailAddress", "")
             if addr:
                 project.gmail_address, project.gmail_connected = addr, True
                 audit.log(db, "ai", "gmail_connected", project.id, "project", project.id, address=addr, via="maton")
@@ -59,6 +60,8 @@ def setup_status(db: Session, project: Project) -> dict:
         "gmail_connected": project.gmail_connected,
         "template": bool(project.email_template.strip()),
         "signature": bool(project.signature.strip()),
+        "budget_confirmed": blockers.budget_confirmed(db, project),
+        "competing_quotes_configured": project.competing_quotes_configured,
         "nda_answered": project.nda_required is not None,
         "nda_cleared_for_documents": (not approved) or (project.nda_required is False) or project.nda_signed,
         "legal_act_confirmed": (not get_settings().require_legal_act_confirmation) or project.legal_act_status != "unconfirmed",
@@ -68,13 +71,16 @@ def setup_status(db: Session, project: Project) -> dict:
         "gmail_connected": "Connect Gmail (Maton)",
         "template": "Provide or generate an email template",
         "signature": "Provide the company signature",
+        "budget_confirmed": "Confirm the budget",
+        "competing_quotes_configured": "Set the competing-quotes policy",
         "nda_answered": "Answer whether an NDA is required",
         "nda_cleared_for_documents": "NDA must be signed before documents are shared",
         "legal_act_confirmed": "Legal must confirm Procurement Act 2023 applicability",
     }
     return {"ready": all(checks.values()), "checks": checks, "missing": [labels[k] for k, v in checks.items() if not v],
             "approved_documents": [{"id": d.id, "filename": d.filename} for d in approved],
-            "maton_live": maton.live()}
+            "maton_live": maton_keys.has_key(db, project.id),
+            "blockers": [b for b in blockers.project_blockers(db, project) if b["severity"] == "blocker"]}
 
 
 def generate_template(db: Session, project: Project) -> str:
@@ -95,12 +101,12 @@ def _shared_info(db: Session, project: Project) -> str:
     reqs = db.scalars(select(Requirement).where(Requirement.project_id == project.id)).all()
     lines = []
     if sh.get("technical_specs"):
-        lines += [f"- {r.text}" for r in reqs if r.category in ("technical", "certification", "warranty")]
+        lines += rfq_text.rfq_lines([r for r in reqs if r.category in ("technical", "certification", "warranty")])
     if sh.get("timeline"):
-        lines += [f"- {r.text}" for r in reqs if r.category == "delivery"]
+        lines += rfq_text.rfq_lines([r for r in reqs if r.category == "delivery"])
     if not lines:
         return "Technical details will be shared on request.\n"
-    return "Summary of requirements:\n" + "\n".join(lines[:25]) + "\n"
+    return "Summary of requirements:\n" + "\n".join(lines[:40]) + "\n"
 
 
 def render(db: Session, project: Project, vendor: Vendor, doc_ids: list[int]) -> tuple[str, str]:
@@ -159,14 +165,14 @@ def create_batch_approval(db: Session, project: Project, emails: list[OutreachEm
     return ap
 
 
-def _ensure_drive_links(db: Session, project: Project, email: OutreachEmail, vendor: Vendor) -> str:
+def _ensure_drive_links(db: Session, project: Project, email: OutreachEmail, vendor: Vendor, share_with: str = "") -> str:
     lines = []
     for d in db.scalars(select(Document).where(Document.id.in_(email.doc_ids or []))):
         if not d.drive_file_id:
             data = storage.read(d)
             up = maton.drive_upload(d.filename, data, "application/octet-stream")
             d.drive_file_id, d.drive_link = up["id"], up.get("webViewLink", "")
-        maton.drive_share_restricted(d.drive_file_id, email.to_email)  # named user only, no public link
+        maton.drive_share_restricted(d.drive_file_id, share_with or email.to_email)  # named user only, no public link
         audit.log(db, "ai", "drive_shared_restricted", project.id, "document", d.id, vendor=vendor.name, to=email.to_email)
         lines.append(f"- {d.filename}: {d.drive_link}")
     return "\n".join(lines)
@@ -175,13 +181,17 @@ def _ensure_drive_links(db: Session, project: Project, email: OutreachEmail, ven
 def send_one(db: Session, project: Project, email: OutreachEmail, *, auto_within_bounds: bool = False) -> bool:
     vendor = db.get(Vendor, email.vendor_id)
     try:
-        check_can_send(db, project, email, auto_within_bounds=auto_within_bounds)
+        check_can_send(db, project, email, auto_within_bounds=auto_within_bounds)  # always checked against the REAL vendor contact
         body = email.body
+        deliver_to, subject = email.to_email, email.subject
+        redirect = get_settings().demo_redirect_email.strip()
+        if redirect:  # demo mode: nothing reaches a real supplier; it all lands in one test inbox
+            deliver_to, subject = redirect, f"[DEMO for {vendor.name} <{email.to_email}>] {email.subject}"
         if email.doc_ids:
-            links = _ensure_drive_links(db, project, email, vendor)
+            links = _ensure_drive_links(db, project, email, vendor, share_with=deliver_to)
             body = re.sub(r"(?m)^- (.+?): \[secure link added when sent\]$", lambda m: next(
                 (l for l in links.splitlines() if l.startswith(f"- {m.group(1)}:")), m.group(0)), body)
-        res = maton.gmail_send(project.gmail_address, email.to_email, email.subject, body,
+        res = maton.gmail_send(maton_keys.creds(db, project.id), project.gmail_address, deliver_to, subject, body,
                                thread_id=email.reply_to_thread)
     except GuardrailError as exc:
         email.status, email.error = "failed", f"Blocked by guardrail: {exc}"

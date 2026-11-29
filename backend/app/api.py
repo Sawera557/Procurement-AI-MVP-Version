@@ -3,30 +3,41 @@ from __future__ import annotations
 import hmac
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Response, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import inspect as sa_inspect
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from . import audit
+from . import audit, security
 from .config import get_settings
 from .db import get_db, session_scope
 from .integrations import agentmail, maton
-from .models import (Approval, AuditLog, ChatMessage, Contract, Document, EmailMessage, OutreachEmail, Project,
-                     Requirement, Vendor, VendorResponse, WorkerRun)
+from .models import (STAGES, Approval, AuditLog, ChatMessage, Contract, Document, EmailMessage, OutreachEmail, Project,
+                     Requirement, Vendor, VendorEvidence, VendorResponse, WorkerRun, DocChunk, ProjectMatonKey)
 from .services import approvals as appr
+from .services import blockers as blockers_svc
 from .services import chat as chat_svc
 from .services import guide as guide_svc
 from .services import contracts as contracts_svc
+from .services import storage
+from .services import reputation as reputation_svc
+from .services import export as export_svc
 from .services import documents as docs_svc
+from .services import req_normalize, vendor_quality as vq
+from .services import maton_keys, manager_identity
 from .services import evaluation, inbox, outreach, requirements as req_svc, selection, vendors as vendor_svc, workflow
 from .services.negotiation import DEFAULT_BOUNDS
 
 
 def require_token(authorization: str = Header(default="")):
-    token = get_settings().api_token
-    if token and not hmac.compare_digest(authorization.removeprefix("Bearer ").strip(), token):
+    """Fail closed: with no API_TOKEN the API is only open in DEV_MODE, never silently in production."""
+    s = get_settings()
+    if not s.api_token:
+        if s.dev_mode:
+            return
+        raise HTTPException(503, "API authentication is not configured. Set API_TOKEN on the server (or DEV_MODE=true for local development).")
+    if not hmac.compare_digest(authorization.removeprefix("Bearer ").strip(), s.api_token):
         raise HTTPException(401, "Invalid or missing API token")
 
 
@@ -53,19 +64,36 @@ def _own(db, model, id_, pid):
 
 
 def check_legal_token(token: str):
-    required = get_settings().legal_token
-    if required and not hmac.compare_digest(token or "", required):
+    s = get_settings()
+    if not s.legal_token:
+        if s.dev_mode:
+            return
+        raise HTTPException(503, "LEGAL_TOKEN is not configured, so legal decisions cannot be recorded safely.")
+    if not hmac.compare_digest(token or "", s.legal_token):
         raise HTTPException(403, "Legal token required for this action")
 
 
 @public.get("/health")
 def health():
     s = get_settings()
-    return {"ok": True, "integrations": {"llm": bool(s.anthropic_api_key or s.gemini_api_key or s.nvidia_api_key), "maton_gmail": maton.live(),
+    return {"ok": True, "integrations": {"llm": bool(s.anthropic_api_key or s.gemini_api_key or s.nvidia_api_key), "maton_platform": maton.live(),
                                          "agentmail": agentmail.live(), "google_search": bool(s.google_api_key and s.google_cse_id),
                                          "google_maps": bool(s.google_api_key), "apollo": bool(s.apollo_api_key),
                                          "nuextract": bool(s.nuextract_url or s.nuextract_api_key), "uk_find_a_tender": s.find_tender_enabled, "reevol": s.reevol_enabled, "companies_house": bool(s.company_info_api)},
-            "legal_act_gate": s.require_legal_act_confirmation, "dev_mode": s.dev_mode}
+            "legal_act_gate": s.require_legal_act_confirmation, "dev_mode": s.dev_mode,
+            "security_ok": not any(f["severity"] == "critical" for f in security.findings())}
+
+
+@router.get("/security")
+def security_report():
+    """What is unsafe in the current configuration and how to fix it (no secret values are ever returned)."""
+    return {"findings": security.findings()}
+
+
+@router.get("/integrations/check")
+def integrations_check():
+    """Make one real, read-only call per configured integration, so 'configured' is not mistaken for 'working'."""
+    return {"results": security.probe_integrations()}
 
 
 # =============================================================== projects
@@ -82,17 +110,103 @@ def create_project(body: ProjectIn, db: Session = Depends(get_db)):
     db.add(p)
     db.flush()
     audit.log(db, "manager", "project_created", p.id, "project", p.id, name=p.name)
+    if p.manager_email and not manager_identity.is_verified(db, p.manager_email):
+        try:  # ask the manager to confirm they own this address; nothing is sent to it until they do
+            manager_identity.request_verification(db, p.manager_email)
+        except Exception as exc:
+            audit.log(db, "system", "manager_email_code_failed", p.id, "project", p.id, error=str(exc)[:200])
     db.commit()
     return project_detail(p.id, db)
 
 
 @router.get("/projects")
-def list_projects(db: Session = Depends(get_db)):
+def list_projects(include_archived: bool = False, db: Session = Depends(get_db)):
     out = []
-    for p in db.scalars(select(Project).order_by(Project.id.desc())):
-        pending = len(db.scalars(select(Approval.id).where(Approval.project_id == p.id, Approval.status == "pending")).all())
-        out.append({**row(p), "pending_approvals": pending})
+    q = select(Project).order_by(Project.id.desc())
+    if not include_archived:
+        q = q.where(Project.archived.is_(False))
+    for p in db.scalars(q):
+        pend = db.scalars(select(Approval).where(Approval.project_id == p.id, Approval.status == "pending").order_by(Approval.id)).all()
+        summ = blockers_svc.summary(blockers_svc.project_blockers(db, p))
+        out.append({**row(p), "pending_approvals": len(pend), "pending_titles": [a.title for a in pend],
+                    "blocked": summ["blocked"], "next_step": summ["headline"] if summ["blocked"] else p.status})
     return out
+
+
+@router.post("/projects/dedupe")
+def dedupe_projects(db: Session = Depends(get_db)):
+    """Archive duplicate projects (same name): keep the most advanced one, or the newest on a tie. Nothing is deleted."""
+    order = {s: i for i, s in enumerate(STAGES)}
+    groups: dict[str, list[Project]] = {}
+    for p in db.scalars(select(Project).where(Project.archived.is_(False))):
+        groups.setdefault(" ".join(p.name.lower().split()), []).append(p)
+    archived = []
+    for ps in groups.values():
+        if len(ps) < 2:
+            continue
+        def progress(p: Project):  # furthest stage, then the one with real work in it (documents, requirements, vendors), then newest
+            work = sum(len(db.scalars(select(m.id).where(m.project_id == p.id)).all()) for m in (Document, Requirement, Vendor))
+            return (order.get(p.stage, 0), work, p.id)
+        ps.sort(key=progress, reverse=True)
+        for dup in ps[1:]:
+            dup.archived = True
+            archived.append(dup.id)
+            audit.log(db, "manager", "project_archived_duplicate", dup.id, "project", dup.id, kept=ps[0].id)
+    db.commit()
+    return {"archived": archived, "kept": len(groups)}
+
+
+class ProjectEdit(BaseModel):
+    name: str | None = Field(default=None, min_length=2)
+    description: str | None = None
+
+
+@router.patch("/projects/{pid}")
+def edit_project(pid: int, body: ProjectEdit, db: Session = Depends(get_db)):
+    p = get_project(db, pid)
+    changed = body.model_dump(exclude_none=True)
+    for k, v in changed.items():
+        setattr(p, k, v.strip())
+    audit.log(db, "manager", "project_edited", pid, "project", pid, **changed)
+    db.commit()
+    return project_detail(pid, db)
+
+
+@router.post("/projects/{pid}/complete")
+def complete_project(pid: int, db: Session = Depends(get_db)):
+    p = get_project(db, pid)
+    p.stage, p.status = "closed", "Completed"
+    audit.log(db, "manager", "project_completed", pid, "project", pid)
+    db.commit()
+    return project_detail(pid, db)
+
+
+@router.delete("/projects/{pid}")
+def delete_project(pid: int, db: Session = Depends(get_db)):
+    """Permanently delete a project and everything attached to it (the audit trail is kept)."""
+    p = get_project(db, pid)
+    p.selected_vendor_id = None
+    db.flush()
+    vids = select(Vendor.id).where(Vendor.project_id == pid)
+    db.execute(delete(VendorEvidence).where(VendorEvidence.vendor_id.in_(vids)))
+    db.execute(delete(ProjectMatonKey).where(ProjectMatonKey.project_id == pid))
+    for d in db.scalars(select(Document).where(Document.project_id == pid)):
+        storage.delete(d)  # files in Supabase storage go too (best effort)
+    for m in (Approval, ChatMessage, Contract, DocChunk, Document, EmailMessage, OutreachEmail, Requirement, VendorResponse, Vendor):
+        db.execute(delete(m).where(m.project_id == pid))
+    audit.log(db, "manager", "project_deleted", pid, "project", pid, name=p.name)
+    db.delete(p)
+    db.commit()
+    return {"id": pid, "deleted": True}
+
+
+@router.post("/projects/{pid}/archive")
+def archive_project(pid: int, restore: bool = False, db: Session = Depends(get_db)):
+    p = get_project(db, pid)
+    p.archived = not restore
+    audit.log(db, "manager", "project_restored" if restore else "project_archived", pid, "project", pid)
+    db.commit()
+    return {"id": pid, "archived": p.archived}
 
 
 @router.get("/projects/{pid}")
@@ -100,9 +214,52 @@ def project_detail(pid: int, db: Session = Depends(get_db)):
     db.expire_all()  # background workflow steps may have advanced the project since this session loaded it
     p = get_project(db, pid)
     pending = db.scalars(select(Approval).where(Approval.project_id == pid, Approval.status == "pending").order_by(Approval.id)).all()
-    return {**row(p), "setup": outreach.setup_status(db, p), "pending_approvals": [row(a) for a in pending],
+    bl = blockers_svc.project_blockers(db, p)
+    return {**row(p), "gmail_key_set": maton_keys.has_key(db, pid), "gmail_key_ends_with": maton_keys.last4(db, pid),
+            "gmail_previous": maton_keys.previous_options(db, pid) if not maton_keys.has_key(db, pid) else [],
+            "manager_email_verified": manager_identity.is_verified(db, p.manager_email),
+            "setup": outreach.setup_status(db, p), "pending_approvals": [row(a) for a in pending],
+            "blockers": bl, "blocker_summary": blockers_svc.summary(bl),
             "legal_act_gate": get_settings().require_legal_act_confirmation,
             "open_questions": req_svc.open_questions(db, p) if p.stage == "requirements" else []}
+
+
+class ManagerEmailIn(BaseModel):
+    email: str = ""
+
+
+class ManagerCodeIn(BaseModel):
+    code: str = ""
+
+
+@router.post("/projects/{pid}/manager-email")
+def set_manager_email(pid: int, body: ManagerEmailIn, db: Session = Depends(get_db)):
+    """The manager gives ANY email address; a confirmation code is sent to it through AgentMail."""
+    p = get_project(db, pid)
+    email = manager_identity.normalize(body.email)
+    try:
+        res = manager_identity.request_verification(db, email)
+    except manager_identity.IdentityError as exc:
+        raise HTTPException(400, str(exc))
+    except Exception as exc:
+        raise HTTPException(502, f"Could not send the confirmation email: {str(exc)[:150]}")
+    p.manager_email = email
+    audit.log(db, "manager", "manager_email_set", pid, "project", pid, email=email, verified=res["verified"])
+    db.commit()
+    return {"email": email, **res}
+
+
+@router.post("/projects/{pid}/manager-email/confirm")
+def confirm_manager_email(pid: int, body: ManagerCodeIn, db: Session = Depends(get_db)):
+    p = get_project(db, pid)
+    if not p.manager_email:
+        raise HTTPException(400, "Enter your email address first.")
+    ok = manager_identity.confirm(db, p.manager_email, body.code)
+    db.commit()
+    if not ok:
+        raise HTTPException(400, "That code is wrong or has expired. Request a new one.")
+    workflow.advance_async(pid)
+    return {"email": p.manager_email, "verified": True}
 
 
 class SettingsIn(BaseModel):
@@ -112,6 +269,9 @@ class SettingsIn(BaseModel):
     signature: str | None = None
     email_template: str | None = None
     manager_email: str | None = None
+    budget_confirmed: bool | None = None
+    competing_quotes_configured: bool | None = None
+    competing_quotes_allowed: bool | None = None
 
 
 @router.patch("/projects/{pid}/settings")
@@ -121,7 +281,16 @@ def update_settings(pid: int, body: SettingsIn, db: Session = Depends(get_db)):
     for k, v in body.model_dump(exclude_none=True).items():
         if k == "shareable":
             v = req_svc.sanitize_shareable(v)
-        setattr(p, k, v.lower() if k == "manager_email" else v)
+        if k == "manager_email":
+            v = v.strip().lower()
+            if v != p.manager_email:
+                p.manager_email = v
+                try:
+                    manager_identity.request_verification(db, v)
+                except manager_identity.IdentityError as exc:
+                    raise HTTPException(400, str(exc))
+        else:
+            setattr(p, k, v)
         changed[k] = v
     audit.log(db, "manager", "settings_updated", pid, "project", pid, **changed)
     db.commit()
@@ -236,6 +405,11 @@ class ReqPatch(BaseModel):
     category: str | None = None
     non_negotiable: bool | None = None
     constraint: dict | None = None
+    label: str | None = None
+    value: str | None = None
+    unit: str | None = None
+    operator: str | None = None
+    priority: str | None = None
 
 
 @router.patch("/requirements/{rid}")
@@ -243,8 +417,22 @@ def patch_requirement(rid: int, body: ReqPatch, db: Session = Depends(get_db)):
     r = db.get(Requirement, rid)
     if not r:
         raise HTTPException(404)
-    for k, v in body.model_dump(exclude_none=True).items():
+    data = body.model_dump(exclude_none=True)
+    if data.get("operator", "") not in ("", ">=", "<=", "="):
+        raise HTTPException(400, "operator must be >=, <= or =")
+    if data.get("priority", "info") not in req_normalize.PRIORITIES:
+        raise HTTPException(400, "priority must be mandatory, preferred or info")
+    for k, v in data.items():
         setattr(r, k, v)
+    if "priority" in data:
+        r.mandatory = r.priority == "mandatory"
+    if {"label", "value", "unit", "operator"} & data.keys():  # the manager clarified it: re-validate instead of keeping stale warnings
+        norm = dict(r.normalized or {})
+        if norm.get("kind") == "money" and r.unit:
+            norm["currency"] = r.unit
+        r.normalized = norm
+        r.issues = req_normalize.validate_one({"label": r.label, "value": r.value, "unit": r.unit, "operator": r.operator,
+                                               "norm": norm, "category": r.category, "generic": not r.label})
     db.commit()
     return row(r)
 
@@ -311,13 +499,13 @@ async def upload_vendor_list(pid: int, file: UploadFile = File(...), db: Session
 
 
 @router.post("/projects/{pid}/vendors/discover")
-def discover(pid: int, db: Session = Depends(get_db)):
+def discover(pid: int, region: str = "uk", db: Session = Depends(get_db)):
     p = get_project(db, pid)
     if p.vendor_source is None or p.vendor_source == "upload":
         p.vendor_source = "discover" if p.vendor_source is None else p.vendor_source
     for ap in db.scalars(select(Approval).where(Approval.project_id == pid, Approval.type == "vendor_source", Approval.status == "pending")):
         ap.status, ap.decided_by, ap.decision_data = "approved", "manager", {"mode": "discover"}
-    res = vendor_svc.discover_vendors(db, p)
+    res = vendor_svc.discover_vendors(db, p, region=region)
     db.commit()
     workflow.advance_async(pid)
     return res
@@ -379,6 +567,21 @@ def patch_vendor(vid: int, body: VendorPatch, db: Session = Depends(get_db)):
     return vendor_out(v)
 
 
+@router.post("/vendors/{vid}/enrich")
+def enrich_one(vid: int, db: Session = Depends(get_db)):
+    """Re-run identity enrichment (Companies House, website, Apollo) and qualification for one vendor."""
+    v = db.get(Vendor, vid)
+    if not v:
+        raise HTTPException(404)
+    vendor_svc.enrich_vendor(db, v)
+    vendor_svc.verify_company(db, v)
+    p = db.get(Project, v.project_id)
+    v.qualification = {}
+    vq.qualify_all(db, p)
+    db.commit()
+    return vendor_out(v)
+
+
 @router.post("/projects/{pid}/vendors/rescore")
 def rescore(pid: int, db: Session = Depends(get_db)):
     p = get_project(db, pid)
@@ -395,23 +598,60 @@ def outreach_setup(pid: int, db: Session = Depends(get_db)):
 
 class GmailIn(BaseModel):
     address: str = ""
+    api_key: str = ""         # the client's own Maton key for THIS project (stored encrypted, never echoed)
+    connection_id: str = ""
+
+
+class GmailReuseIn(BaseModel):
+    from_project_id: int
+    confirm: bool = False     # the manager must explicitly agree to reuse an earlier project's Gmail
 
 
 @router.post("/projects/{pid}/outreach/connect-gmail")
 def connect_gmail(pid: int, body: GmailIn, db: Session = Depends(get_db)):
     p = get_project(db, pid)
+    if body.api_key.strip():
+        try:
+            maton_keys.set_key(db, pid, body.api_key, body.connection_id)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+    creds = maton_keys.creds(db, pid)
     try:
-        prof = maton.gmail_profile()
+        prof = maton.gmail_profile(creds)
     except maton.MatonError as exc:
-        raise HTTPException(400, f"Maton could not reach Gmail: {exc}")
-    p.gmail_address = prof.get("emailAddress") or body.address
+        db.rollback()
+        raise HTTPException(400, f"Maton could not reach Gmail with that key: {exc}")
+    p.gmail_address = prof.get("emailAddress") or body.address or p.gmail_address
     if not p.gmail_address:
-        raise HTTPException(400, "Provide the Gmail address (Maton is not configured, so it cannot be detected).")
+        raise HTTPException(400, "Paste the client Maton API key (or, to record the sending address only, type the Gmail address).")
     p.gmail_connected = True
-    audit.log(db, "manager", "gmail_connected", pid, "project", pid, address=p.gmail_address, simulated=not maton.live())
+    simulated = not maton.gmail_live(creds)
+    audit.log(db, "manager", "gmail_connected", pid, "project", pid, address=p.gmail_address, simulated=simulated,
+              key_ends_with=maton_keys.last4(db, pid))
     db.commit()
     workflow.advance_async(pid)
-    return {"address": p.gmail_address, "simulated": not maton.live()}
+    return {"address": p.gmail_address, "simulated": simulated, "key_ends_with": maton_keys.last4(db, pid)}
+
+
+@router.get("/projects/{pid}/outreach/gmail-previous")
+def gmail_previous(pid: int, db: Session = Depends(get_db)):
+    """Earlier projects whose Gmail connection could be reused. The UI must ASK the manager before using one."""
+    get_project(db, pid)
+    return {"options": maton_keys.previous_options(db, pid)}
+
+
+@router.post("/projects/{pid}/outreach/gmail-reuse")
+def gmail_reuse(pid: int, body: GmailReuseIn, db: Session = Depends(get_db)):
+    p = get_project(db, pid)
+    if not body.confirm:
+        raise HTTPException(400, "Ask the manager first: reuse needs their explicit confirmation.")
+    try:
+        res = maton_keys.reuse(db, body.from_project_id, p)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    db.commit()
+    workflow.advance_async(pid)
+    return {**res, "simulated": False, "key_ends_with": maton_keys.last4(db, pid)}
 
 
 @router.post("/projects/{pid}/outreach/template/generate")
@@ -559,6 +799,26 @@ def comparison(pid: int, db: Session = Depends(get_db)):
     c = selection.build_comparison(db, p)
     db.commit()
     return c
+
+
+@router.post("/projects/{pid}/vendors/research-reputation")
+def research_reputation(pid: int, db: Session = Depends(get_db)):
+    """Search the public web for reviews / testimonials / complaints about each shortlisted vendor. Results are stored verbatim with links."""
+    p = get_project(db, pid)
+    res = reputation_svc.research_shortlist(db, p)
+    db.commit()
+    return {"researched": res}
+
+
+@router.get("/projects/{pid}/export.xlsx")
+def export_xlsx(pid: int, db: Session = Depends(get_db)):
+    """Excel report: every vendor found, the AI's ranking and scores, quotes, pros/cons/risks and the requirements. Also kept in storage."""
+    p = get_project(db, pid)
+    name, data, doc = export_svc.export_ranking(db, p)
+    audit.log(db, "manager", "ranking_exported", pid, "document", doc.id, filename=name)
+    db.commit()
+    return Response(content=data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @router.post("/projects/{pid}/prepare-selection")

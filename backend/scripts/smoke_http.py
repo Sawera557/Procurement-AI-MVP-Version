@@ -1,10 +1,12 @@
-"""Walk the whole workflow against a running server (live LLM/NuExtract keys; Gmail simulated). Usage: python smoke_http.py"""
+"""Walk the whole workflow against a running server with API_TOKEN unset, DEV_MODE=true and MATON_API_KEY blank (sends are simulated; a live key would email real addresses). Env: SMOKE_BASE, LEGAL_TOKEN."""
+import os
 import sys
 import time
 
 import httpx
 
-B = "http://localhost:8000/api"
+
+B = os.environ.get("SMOKE_BASE", "http://localhost:8000") + "/api"
 c = httpx.Client(timeout=300)
 ok = True
 
@@ -49,7 +51,9 @@ wait(lambda: c.get(f"{B}/projects/{pid}").json()["stage"] == "outreach")
 d = c.get(f"{B}/projects/{pid}").json()
 step("vendors imported, ranked, at outreach", up["added"] == 5 and d["stage"] == "outreach", d["status"][:80])
 c.post(f"{B}/projects/{pid}/outreach/connect-gmail", json={"address": "mgr@gmt.test"})
-c.patch(f"{B}/projects/{pid}/settings", json={"signature": "Regards, GMT"})
+c.patch(f"{B}/projects/{pid}/settings", json={"signature": "Regards, GMT", "budget_confirmed": True, "competing_quotes_configured": True, "competing_quotes_allowed": False})
+
+c.put(f"{B}/projects/{pid}/legal-act", json={"status": "not_applicable", "by": "Counsel"}, headers={"X-Legal-Token": os.environ.get("LEGAL_TOKEN", "")})
 c.post(f"{B}/projects/{pid}/outreach/template/generate")
 doc = c.get(f"{B}/projects/{pid}/documents").json()[0]
 c.patch(f"{B}/documents/{doc['id']}", json={"approved_for_sharing": True})
@@ -97,9 +101,9 @@ items = " ".join(x["item"].lower() for x in cs["analysis"]["discrepancies"])
 step("contract analysed (price, warranty, delivery flagged)", all(k in items for k in ("price", "warranty", "deliver")), items[:90])
 d = c.get(f"{B}/projects/{pid}").json()
 send = next(a for a in d["pending_approvals"] if a["type"] == "contract_send")
-step("legal can't approve before manager sends", c.post(f"{B}/contracts/{ct['id']}/legal-decision", json={"decision": "approved", "by": "Counsel"}).status_code == 409)
+step("legal can't approve before manager sends", c.post(f"{B}/contracts/{ct['id']}/legal-decision", json={"decision": "approved", "by": "Counsel"}, headers={"X-Legal-Token": os.environ.get("LEGAL_TOKEN", "")}).status_code == 409)
 c.post(f"{B}/approvals/{send['id']}/decide", json={"decision": "approved"})
-r = c.post(f"{B}/contracts/{ct['id']}/legal-decision", json={"decision": "approved", "by": "Counsel"})
+r = c.post(f"{B}/contracts/{ct['id']}/legal-decision", json={"decision": "approved", "by": "Counsel"}, headers={"X-Legal-Token": os.environ.get("LEGAL_TOKEN", "")})
 wait(lambda: c.get(f"{B}/projects/{pid}").json()["stage"] == "closed")
 d = c.get(f"{B}/projects/{pid}").json()
 step("legal approval -> closed", r.status_code == 200 and d["stage"] == "closed", d["final_status"][:70])

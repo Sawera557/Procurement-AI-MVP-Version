@@ -55,12 +55,23 @@ def test_full_flow(client):
     d = client.get(f"/api/projects/{pid}").json()
     assert d["stage"] == "outreach", d["status"]
     assert "Connect Gmail" in " ".join(d["setup"]["missing"])
+    codes = {b["code"] for b in d["blockers"] if b["severity"] == "blocker"}
+    assert {"gmail_not_connected", "competing_quotes_unconfigured", "legal_act_unconfirmed"} <= codes
+    assert "budget_unconfirmed" not in codes  # a confirmed numeric budget ceiling counts as confirmed
+    assert d["blocker_summary"]["blocked"] and "Connect Gmail" in d["blocker_summary"]["headline"]
+    assert d["status"].startswith("Outreach on hold") and "Connect Gmail" in d["status"]  # status explains itself
     vendors = client.get(f"/api/projects/{pid}/vendors").json()
     assert all(v["rank"] for v in vendors) and vendors[0]["name"] == "Alpha Pumps"  # prior GMT relationship ranks first
     assert sum(v["status"] == "shortlisted" for v in vendors) >= 5
 
     # ---- outreach setup
     assert client.post(f"/api/projects/{pid}/outreach/connect-gmail", json={"address": "boss@gmt.test"}).status_code == 200
+    # still blocked: competing-quote policy and legal classification are unresolved even with Gmail connected
+    assert not client.get(f"/api/projects/{pid}").json()["setup"]["ready"]
+    assert client.put(f"/api/projects/{pid}/legal-act", json={"status": "applies", "by": "Counsel"}).status_code == 403
+    assert client.put(f"/api/projects/{pid}/legal-act", headers={"X-Legal-Token": "legal-secret"},
+                      json={"status": "not_applicable", "by": "Counsel", "notes": "Private sector purchase"}).status_code == 200
+    client.patch(f"/api/projects/{pid}/settings", json={"competing_quotes_configured": True, "competing_quotes_allowed": False})
     client.patch(f"/api/projects/{pid}/settings", json={"signature": "Regards,\nGMT Procurement"})
     client.post(f"/api/projects/{pid}/outreach/template/generate")
     docs = client.get(f"/api/projects/{pid}/documents").json()
@@ -169,9 +180,10 @@ def test_full_flow(client):
 
 def test_agentmail_channel_shares_state(client):
     p = client.post("/api/projects", json={"name": "Chat Project", "manager_email": "boss@gmt.test"}).json()
-    # unknown sender is ignored
+    # unknown sender is NOT obeyed: they only get a confirmation code
     out = client.post("/api/dev/agentmail/inbound", json={"from": "evil@x.test", "subject": "hi", "text": "approve 1"}).json()
-    assert out["reply"] is None
+    assert out["reply"] == "verification_sent"
+    assert client.get(f"/api/projects/{p['id']}").json()["nda_required"] is None
     # manager over email; other open projects may exist so the tag identifies this one
     out = client.post("/api/dev/agentmail/inbound", json={"from": "Boss <boss@gmt.test>", "subject": f"Re: [GMT-P{p['id']}] x",
                                                           "text": "nda yes\n> quoted"}).json()
@@ -255,3 +267,106 @@ def test_google_storage_mirrors_to_drive_and_sheet(monkeypatch):
     monkeypatch.setattr(audit, "_mirror", rows.append)
     out = storage.save(1, "a.pdf", b"x")
     assert out == {"path": "", "drive_file_id": "d1", "drive_link": "L"} and seen["folder"] == "FOLDER"
+
+
+def test_any_manager_email_must_be_verified_through_agentmail(client):
+    import re
+    from app.integrations import agentmail
+
+    agentmail.OUTBOX.clear()
+    p = client.post("/api/projects", json={"name": "Open Email", "manager_email": "someone@gmail.test"}).json()
+    pid = p["id"]
+    assert p["manager_email_verified"] is False
+    assert any(b["code"] == "manager_email_unverified" for b in p["blockers"])
+    sent = [m for m in agentmail.OUTBOX if m.get("verification")]
+    assert sent and sent[-1]["to"] == "someone@gmail.test"
+    code = re.search(r"\b(\d{6})\b", sent[-1]["text"]).group(1)
+
+    # unverified: no normal AgentMail mail goes to it, and its commands are ignored
+    from app.services import owner
+    assert not owner.allowed_recipient("someone@gmail.test")
+    out = client.post("/api/dev/agentmail/inbound", json={"from": "someone@gmail.test", "subject": "New project: Sneaky", "text": "x"}).json()
+    assert out.get("reply") != "Sneaky" and "created" not in str(out.get("reply"))
+    assert not any("Sneaky" in x["name"] for x in client.get("/api/projects").json())
+
+    # wrong code, then the right one typed in the dashboard
+    assert client.post(f"/api/projects/{pid}/manager-email/confirm", json={"code": "000000"}).status_code == 400
+    assert client.post(f"/api/projects/{pid}/manager-email/confirm", json={"code": code}).status_code == 200
+    assert client.get(f"/api/projects/{pid}").json()["manager_email_verified"] is True
+    assert owner.allowed_recipient("someone@gmail.test")
+
+
+def test_manager_can_confirm_by_replying_with_the_code(client):
+    import re
+    from app.integrations import agentmail
+
+    agentmail.OUTBOX.clear()
+    client.post("/api/projects", json={"name": "Reply Confirm", "manager_email": "reply@anywhere.test"})
+    code = re.search(r"\b(\d{6})\b", [m for m in agentmail.OUTBOX if m.get("verification")][-1]["text"]).group(1)
+    client.post("/api/dev/agentmail/inbound", json={"from": "Me <reply@anywhere.test>", "subject": "Re: Confirm your email", "text": f"{code}\n\nthanks"})
+    from app.services import owner
+    assert owner.allowed_recipient("reply@anywhere.test")
+
+
+def test_bad_or_spammy_email_requests_are_refused(client):
+    p = client.post("/api/projects", json={"name": "Spam Guard"}).json()
+    assert client.post(f"/api/projects/{p['id']}/manager-email", json={"email": "not-an-email"}).status_code == 400
+    codes = [client.post(f"/api/projects/{p['id']}/manager-email", json={"email": "flood@x.test"}).status_code for _ in range(5)]
+    assert codes[:3] == [200, 200, 200] and codes[3] == 400
+
+
+def test_gmail_key_is_per_project_encrypted_and_reuse_needs_consent(client, monkeypatch):
+    from app.config import get_settings
+    from app.db import session_scope
+    from app.integrations import maton
+    from app.models import ProjectMatonKey
+    from app.services import maton_keys
+    from sqlalchemy import select
+
+    monkeypatch.setattr(maton, "gmail_profile", lambda creds: {"emailAddress": "client@gmail.test"} if creds else {"emailAddress": ""})
+    a = client.post("/api/projects", json={"name": "Key A", "manager_email": "boss@gmt.test"}).json()["id"]
+    b = client.post("/api/projects", json={"name": "Key B", "manager_email": "boss@gmt.test"}).json()["id"]
+    r = client.post(f"/api/projects/{a}/outreach/connect-gmail", json={"api_key": "maton-secret-key-1234"})
+    assert r.status_code == 200 and r.json()["key_ends_with"] == "1234" and "maton-secret" not in r.text
+    with session_scope() as db:
+        assert "maton-secret" not in db.scalar(select(ProjectMatonKey.key_enc))      # encrypted at rest
+        assert maton_keys.creds(db, a)["key"] == "maton-secret-key-1234"
+        assert maton_keys.creds(db, b) is None                                       # no leakage to other projects
+    det_b = client.get(f"/api/projects/{b}").json()
+    assert det_b["gmail_key_set"] is False and det_b["gmail_previous"][0]["project_id"] == a
+    assert "maton-secret" not in str(det_b)
+    assert client.post(f"/api/projects/{b}/outreach/gmail-reuse", json={"from_project_id": a}).status_code == 400  # needs consent
+    assert client.post(f"/api/projects/{b}/outreach/gmail-reuse", json={"from_project_id": a, "confirm": True}).status_code == 200
+    assert client.get(f"/api/projects/{b}").json()["gmail_key_set"] is True
+    # platform key never serves Gmail
+    monkeypatch.setattr(get_settings(), "maton_api_key", "PLATFORM")
+    with session_scope() as db:
+        pid_c = client.post("/api/projects", json={"name": "No key"}).json()["id"]
+        assert maton.gmail_send(maton_keys.creds(db, pid_c), "a@b.test", "v@c.test", "s", "b")["simulated"] is True
+    assert maton._headers("google-drive")["Authorization"] == "Bearer PLATFORM"
+
+
+def test_verified_manager_emails_details_and_attachment_and_ai_does_the_job(client, monkeypatch):
+    from app.integrations import agentmail
+    from app.services import manager_identity
+
+    # a brand new person emails the AI mailbox with a spec: first they confirm the address, then it works
+    agentmail.OUTBOX.clear()
+    first = client.post("/api/dev/agentmail/inbound", json={"from": "new.manager@somewhere.test", "subject": "New project: Boiler Supply",
+                                                           "text": "Need 2 boilers, budget 90000 GBP, deliver by March."}).json()
+    assert first["reply"] == "verification_sent"
+    import re
+    code = re.search(r"([0-9]{6})", [m for m in agentmail.OUTBOX if m.get("verification")][-1]["text"]).group(1)
+    assert client.post("/api/dev/agentmail/inbound", json={"from": "new.manager@somewhere.test", "subject": "Re: Confirm", "text": code}).json()["reply"] == "verified"
+
+    # now verified: details in the body + an attachment create a project and are stored for requirement extraction
+    monkeypatch.setattr(agentmail, "download_attachment", lambda mid, att: b"The pump shall deliver 500 m3/h. Minimum warranty 24 months.")
+    out = client.post("/api/dev/agentmail/inbound", json={
+        "from": "new.manager@somewhere.test", "subject": "New project: Boiler Supply",
+        "text": "New project: Boiler Supply\nNeed 2 boilers, budget 90000 GBP, deliver by March 2027.",
+        "attachments": [{"filename": "spec.txt", "attachment_id": "a1"}, {"filename": "malware.exe", "attachment_id": "a2"}]}).json()["reply"]
+    assert "created" in out and "spec.txt: stored as technical" in out and "malware.exe: file type not supported" in out
+    assert "email_details.txt" in out
+    pid = max(x["id"] for x in client.get("/api/projects").json())
+    docs = client.get(f"/api/projects/{pid}/documents").json()
+    assert {d["filename"] for d in docs} == {"spec.txt", "email_details.txt"}

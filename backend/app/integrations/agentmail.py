@@ -23,18 +23,39 @@ def _base() -> str:
     return f"{s.agentmail_base_url.rstrip('/')}/inboxes/{s.agentmail_inbox}"
 
 
-def send(to: str, subject: str, text: str, reply_to_message_id: str = "") -> dict:
+def _attach(files) -> list[dict]:
+    """[(filename, bytes, content_type)] -> AgentMail attachment objects (base64 content)."""
+    import base64
+    return [{"filename": n, "content": base64.b64encode(b).decode(), "content_type": ct} for n, b, ct in (files or [])]
+
+
+def send(to: str, subject: str, text: str, reply_to_message_id: str = "", attachments=None) -> dict:
     from ..services.owner import allowed_recipient
     if not allowed_recipient(to):  # AgentMail is the owner channel only; vendors are contacted via Gmail (Maton)
         raise PermissionError(f"AgentMail may only write to registered managers or GMT legal, not {to!r}")
     if not live():
-        OUTBOX.append({"to": to, "subject": subject, "text": text})
+        OUTBOX.append({"to": to, "subject": subject, "text": text, "attachments": [a[0] for a in attachments or []]})
         return {"simulated": True}
+    extra = {"attachments": _attach(attachments)} if attachments else {}
     if reply_to_message_id:
-        r = httpx.post(f"{_base()}/messages/{reply_to_message_id}/reply", headers=_h(), json={"text": text}, timeout=30)
+        r = httpx.post(f"{_base()}/messages/{reply_to_message_id}/reply", headers=_h(), json={"text": text, **extra}, timeout=60)
     else:
         r = httpx.post(f"{_base()}/messages/send", headers=_h(),
-                       json={"to": [to], "subject": subject, "text": text}, timeout=30)
+                       json={"to": [to], "subject": subject, "text": text, **extra}, timeout=60)
+    if r.status_code >= 400:
+        raise RuntimeError(f"AgentMail send failed {r.status_code}: {r.text[:200]}")
+    return r.json()
+
+
+def send_verification(to: str, code: str, minutes: int) -> dict:
+    """The ONE message AgentMail may send to an address that is not yet verified: a fixed-content ownership code."""
+    subject = "Confirm your email for GMT Procurement AI"
+    text = (f"Your confirmation code is {code}.\n\nReply to this email with the code, or type it into the dashboard, to confirm "
+            f"this is your address. It expires in {minutes} minutes. If you did not ask for this, ignore this email.")
+    if not live():
+        OUTBOX.append({"to": to, "subject": subject, "text": text, "verification": True})
+        return {"simulated": True}
+    r = httpx.post(f"{_base()}/messages/send", headers=_h(), json={"to": [to], "subject": subject, "text": text}, timeout=30)
     if r.status_code >= 400:
         raise RuntimeError(f"AgentMail send failed {r.status_code}: {r.text[:200]}")
     return r.json()

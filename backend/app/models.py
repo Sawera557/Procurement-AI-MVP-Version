@@ -51,6 +51,11 @@ class Project(Base):
     legal_act_notes: Mapped[str] = mapped_column(Text, default="")
     selected_vendor_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     final_status: Mapped[str] = mapped_column(String(60), default="")
+    # Outreach preconditions the manager must explicitly settle (None / False = not yet)
+    budget_confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
+    competing_quotes_configured: Mapped[bool] = mapped_column(Boolean, default=False)
+    competing_quotes_allowed: Mapped[bool] = mapped_column(Boolean, default=False)
+    archived: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
@@ -97,6 +102,14 @@ class Requirement(Base):
     source_document_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     source_excerpt: Mapped[str] = mapped_column(Text, default="")
     confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Structured, labelled form of the requirement (see services/req_normalize.py)
+    label: Mapped[str] = mapped_column(String(120), default="")
+    value: Mapped[str] = mapped_column(String(200), default="")
+    unit: Mapped[str] = mapped_column(String(40), default="")
+    operator: Mapped[str] = mapped_column(String(4), default="")  # >= | <= | = | ""
+    priority: Mapped[str] = mapped_column(String(12), default="info")  # mandatory|preferred|info
+    normalized: Mapped[dict] = mapped_column(JSON, default=dict)
+    issues: Mapped[list] = mapped_column(JSON, default=list)  # what is unclear / invalid about this requirement
 
 
 class Vendor(Base):
@@ -120,6 +133,11 @@ class Vendor(Base):
     rank: Mapped[int | None] = mapped_column(Integer, nullable=True)
     missing_info: Mapped[list] = mapped_column(JSON, default=list)
     compliance: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Identity & qualification (see services/vendor_quality.py)
+    legal_name: Mapped[str] = mapped_column(String(300), default="")
+    country: Mapped[str] = mapped_column(String(80), default="")
+    company_type: Mapped[str] = mapped_column(String(40), default="")  # manufacturer|distributor|service|directory|unknown
+    qualification: Mapped[dict] = mapped_column(JSON, default=dict)  # {status, score, reasons[], matched[]}
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     evidence: Mapped[list["VendorEvidence"]] = relationship(cascade="all, delete-orphan", lazy="selectin")
@@ -247,6 +265,32 @@ class WorkerRun(Base):
     summary: Mapped[dict] = mapped_column(JSON, default=dict)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ProjectMatonKey(Base):
+    """The client's own Maton key for ONE project's Gmail (encrypted). Never returned by the API."""
+    __tablename__ = "project_maton_keys"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(Integer, unique=True, index=True)
+    key_enc: Mapped[str] = mapped_column(Text, default="")
+    connection_id: Mapped[str] = mapped_column(String(200), default="")
+    last4: Mapped[str] = mapped_column(String(8), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ManagerEmail(Base):
+    """A manager mailbox (any address in the world) that proved ownership by returning a code sent through AgentMail.
+    Only verified addresses may be written to by AgentMail or give commands to the AI."""
+    __tablename__ = "manager_emails"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    email: Mapped[str] = mapped_column(String(200), unique=True, index=True)
+    verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    code_hash: Mapped[str] = mapped_column(String(100), default="")
+    code_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    sent_log: Mapped[list] = mapped_column(JSON, default=list)  # ISO timestamps of codes sent (rate limit)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class ProcessedMarker(Base):

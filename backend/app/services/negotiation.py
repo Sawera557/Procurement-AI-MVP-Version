@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from .. import audit, llm
 from ..guardrails import GuardrailError, find_leaks
 from ..models import Approval, OutreachEmail, Project, Requirement, Vendor
-from .compliance import merged_response_data
+from .compliance import merged_response_data, price_gbp
 from .outreach import create_batch_approval, send_one
 
 DEFAULT_BOUNDS = {"approved": False, "topics": ["price", "delivery", "warranty"], "max_discount_pct": 10,
@@ -29,12 +29,13 @@ def find_opportunities(db: Session, project: Project) -> dict[int, list[dict]]:
     vendors = db.scalars(select(Vendor).where(Vendor.project_id == project.id, Vendor.status == "responded")).all()
     reqs = db.scalars(select(Requirement).where(Requirement.project_id == project.id)).all()
     data = {v.id: merged_response_data(db, v.id) for v in vendors}
-    prices = [d["price"] for d in data.values() if d.get("price")]
+    gbp = {vid: price_gbp(d) for vid, d in data.items()}  # compare like with like across currencies
+    prices = [p for p in gbp.values() if p]
     days = [d["delivery_days"] for d in data.values() if d.get("delivery_days")]
     out: dict[int, list[dict]] = {}
     for v in vendors:
         d, ops = data[v.id], []
-        if d.get("price") and len(prices) > 1 and d["price"] > statistics.median(prices) * 1.03:
+        if gbp.get(v.id) and len(prices) > 1 and gbp[v.id] > statistics.median(prices) * 1.03:
             ops.append({"topic": "price", "reason": "Quoted above the median of received quotations"})
         max_price = _req_value(reqs, "price")  # internal budget: used for decisions only, never disclosed
         if d.get("price") and max_price and d["price"] > max_price:
@@ -71,7 +72,7 @@ def _compose(project: Project, vendor: Vendor, topics: list[str], b: dict, data:
         text = llm.complete("You write short, courteous negotiation emails for procurement. Never mention budgets, other "
                             "vendors or their offers. Make no commitments to buy.",
                             f"Write the body (no subject) to {vendor.name} thanking them for their quotation and asking about:\n"
-                            + "\n".join(asks) + f"\nSign off with:\n{project.signature}", 500)
+                            + "\n".join(asks) + f"\nSign off with:\n{project.signature}", 500, tier="strong")
     return (text or f"Dear {vendor.name} team,\n\nThank you for your quotation. We are keen to progress and would like to "
             "explore the following:\n" + "\n".join(asks) +
             f"\n\nThis is not a purchase commitment.\n\n{project.signature}") .strip() + "\n"

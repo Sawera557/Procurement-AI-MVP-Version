@@ -2,6 +2,7 @@
 import json
 import logging
 import re
+import threading
 import time
 
 import httpx
@@ -12,6 +13,7 @@ from .. import audit, llm
 from ..config import get_settings
 from ..models import Document, Project, Requirement
 from .compliance import infer_constraint
+from . import req_normalize, req_verify, rfq_text
 from .documents import search_chunks
 
 log = logging.getLogger(__name__)
@@ -24,7 +26,8 @@ RETRIEVAL_QUERIES = [
     "budget price cost cap payment terms",
     "quantity capacity dimensions performance tolerance",
 ]
-NUEXTRACT_TEMPLATE = {"requirements": [{"text": "verbatim-string", "category": "string", "mandatory": "string"}]}
+NUEXTRACT_TEMPLATE = {"requirements": [{"text": "verbatim-string", "category": "string", "label": "string", "value": "string",
+                                        "unit": "string", "operator": "string", "mandatory": "string"}]}
 
 
 _nx_projects: dict[str, str] = {}
@@ -101,31 +104,140 @@ def _context_for(db: Session, project: Project, docs: list[Document], limit: int
 
 
 HEURISTIC_RULES = [
-    ("certification", re.compile(r"\b(ISO\s?\d{4,5}|CE\b|UL\b|IEC\s?\d+|ATEX|RoHS|certif)", re.I)),
-    ("warranty", re.compile(r"\b(warrant|guarantee)", re.I)),
+    ("certification", re.compile(r"\b(ISO\s?\d{4,5}|CE\b|UL\b|IEC\s?\d+|IECEx|PED\b|EN\s?\d{4,}|ATEX|RoHS|certif)", re.I)),
+    ("warranty", re.compile(r"\b(warrant|guarantee|defects? liability)", re.I)),
     ("delivery", re.compile(r"\b(lead[- ]?time|deliver\w* (within|by|before|no later)|(delivery|shipping) (date|schedule|time|deadline|period)|within \d+ (days|weeks|months))", re.I)),
-    ("budget", re.compile(r"\b(budget|price cap|not exceed|maximum price|cost limit)", re.I)),
-    ("commercial", re.compile(r"\b(payment terms|incoterm|penalt|liquidated|invoice)", re.I)),
+    ("budget", re.compile(r"\b(budget|price cap|maximum price|cost limit|cost ceiling|not exceed\s+(?:£|\$|€|gbp|usd|eur))", re.I)),
+    ("commercial", re.compile(r"\b(payment terms|incoterm|penalt|liquidated|invoice|liability|indemnit|service credit|indexation|termination|"
+                              r"contract term|prices? to be firm)", re.I)),
 ]
-MANDATORY = re.compile(r"\b(shall|must|required|mandatory|minimum|at least|not exceed|no more than|essential)\b", re.I)
+MANDATORY = re.compile(r"\b(shall|must|required|mandatory|minimum|maximum|below|within\s+\d+|at least|not exceed|no more than|essential)\b", re.I)
+
+
+_SECTION = re.compile(r"^\d+\.\s+[A-Z][A-Za-z ,&/-]+$")
+_TABLE_HDR = {"parameter", "requirement", "specification", "component", "required material", "item", "description"}
+_BULLET = re.compile(r"^\s*(?:[\u25cf\u2022\u25aa\-*]|\d+[.)])\s*")
+
+
+def _clean(line: str) -> str:
+    return re.sub(r"^#+\s*", "", re.sub(r"[\u200b\u00a0]", " ", line).strip())  # markdown "## 2. Scope" -> "2. Scope"
+
+
+def _sentences(par: str) -> list[str]:
+    return [x.strip() for x in re.split(r"(?<=[.;])\s+(?=[A-Z])", par) if x.strip()]
 
 
 def heuristic_extract(text: str) -> list[dict]:
+    """No-LLM fallback. Understands key/value tables ("Quantity" / "3 Units"), bullet lists under a lead-in line
+    ("The supplier must provide:") and section headings, so values keep their labels."""
+    lines = [_clean(l) for l in text.splitlines()]
+    lines = [l for l in lines if l]
     out, seen = [], set()
-    for line in re.split(r"(?<=[.;])\s+|\n+", text):
-        line = line.strip(" -•\t")
-        if len(line) < 15 or len(line) > 400 or line.lower() in seen:
+
+    def add(txt: str, cat: str | None, mandatory: bool, locked: bool = False):
+        key = txt.lower()
+        if key in seen or len(txt) < 6:
+            return
+        seen.add(key)
+        item = {"text": txt, "mandatory": mandatory}
+        if cat:
+            item["category"] = cat
+            item["category_locked"] = locked
+        out.append(item)
+
+    i, table, leadin = 0, False, None  # leadin = (prefix label | None, priority_hint)
+    while i < len(lines):
+        raw = lines[i]
+        if _SECTION.match(raw):
+            table, leadin = False, None
+            i += 1
             continue
-        is_m = bool(MANDATORY.search(line))
-        cat = next((c for c, rx in HEURISTIC_RULES if rx.search(line)), None)
-        if not (is_m or cat):
+        if raw.lower() in _TABLE_HDR:
+            table = True
+            i += 1
             continue
-        seen.add(line.lower())
-        out.append({"text": line, "category": cat or "technical", "mandatory": is_m})
-    return out[:60]
+        if table:
+            val = lines[i + 1] if i + 1 < len(lines) else ""
+            if (val and not _SECTION.match(val) and val.lower() not in _TABLE_HDR and len(raw) <= 45 and not raw.endswith(".")):
+                cat = next((c for c, rx in HEURISTIC_RULES if rx.search(f"{raw} {val}")), "technical")
+                add(f"{raw}: {val}", cat, True)
+                i += 2
+                continue
+            table = False
+        bullet = bool(_BULLET.match(raw))
+        body = _BULLET.sub("", raw).strip()
+        par = body
+        if not bullet:  # join wrapped lines of one paragraph
+            while (i + 1 < len(lines) and not re.search(r"[.:;]$", par) and not _BULLET.match(lines[i + 1])
+                   and not _SECTION.match(lines[i + 1]) and lines[i + 1].lower() not in _TABLE_HDR):
+                i += 1
+                par += " " + lines[i]
+        i += 1
+        if not bullet and par.endswith(":"):  # lead-in to a list: items inherit its wording
+            lead = par.rstrip(":")
+            label = "Required documentation" if re.search(r"\b(provide|submit|supply)\b", lead, re.I) else \
+                    "Supplier must confirm" if re.search(r"\bconfirm\b", lead, re.I) else None
+            leadin = (label, "should" if re.search(r"\bshould\b", lead, re.I) and not re.search(r"\b(must|shall)\b", lead, re.I) else "must")
+            continue
+        parts = [x.strip() for x in re.split(r";\s+(?=[A-Za-z])", body)] if bullet and not leadin else [body]
+        for sent in (parts if bullet else _sentences(par)):
+            if len(sent) < 15 or len(sent) > 400:
+                continue
+            if (not (bullet and leadin) and len(sent.split()) <= 4 and not re.search(r"\d|:", sent)
+                    and not MANDATORY.search(sent) and not any(rx.search(sent) for _, rx in HEURISTIC_RULES)):  # a heading, not a requirement
+                continue
+            is_m = bool(MANDATORY.search(sent))
+            cat = next((c for c, rx in HEURISTIC_RULES if rx.search(sent)), None)
+            if bullet and leadin:
+                label, hint = leadin
+                if label:
+                    add(f"{label}: {sent.rstrip('.')}", "other", True, locked=True)
+                else:
+                    add(sent if hint == "must" else f"{sent} (should)", cat or "technical", hint == "must")
+                continue
+            spec = bool(req_verify.SPEC_LINE.search(sent))  # exact keywords: any number+unit or standard code is a requirement
+            if is_m or cat or spec:
+                add(sent, cat or "technical", is_m)
+        if not bullet:
+            leadin = None
+    return out[:80]
+
+
+EXTRACT_SYSTEM = (
+    "You extract procurement requirements from technical documents for GMT. Be faithful to the text; never invent. "
+    "Every requirement must be LABELLED: say what the value is (e.g. Quantity, Delivery deadline, Budget ceiling, Operating pressure, "
+    "Material), never return a bare number or date. A table row 'Parameter | Value' is ONE requirement whose label is the parameter "
+    "and whose value is the cell, never the whole row.")
+EXTRACT_PROMPT = (
+    "Extract every requirement once (merge duplicates). Return JSON: "
+    '{"requirements":[{"text":str (the full sentence or table row, verbatim),"category":one of {categories},"label":str (what this is),'
+    '"value":str (number, date as YYYY-MM-DD, or text),"unit":str (m3/h, bar, days, GBP ... or ""),'
+    '"operator":one of ">=","<=","=" (">=" for minimum / at least / not below / not less than / not fall below; '
+    '"<=" for maximum / not more than / not exceed / up to; "=" for exact),'
+    '"priority":one of mandatory|preferred|info (must/shall/minimum = mandatory, should/ideally = preferred),'
+    '"excerpt":str (<=200 chars verbatim)}]}\n'
+    'Rules: liability caps, payment terms, penalties, indexation and termination are category "commercial", never "budget" '
+    "(budget = the buyer's own spending limit). Give each separately stated number its own entry. Keep the author's uncertainty "
+    "in the text; never turn 'about 500' or 'I think zone 2' into a firm value." + "\n\nDOCUMENT:\n")
+
+
+_locks: dict[int, threading.Lock] = {}
+_locks_guard = threading.Lock()
 
 
 def extract_requirements(db: Session, project: Project) -> list[Requirement]:
+    """One extraction per project at a time. An email with a spec plus a cover note starts the workflow twice at once; without this both runs
+    inserted their rows and the manager saw every requirement two to four times."""
+    with _locks_guard:
+        lock = _locks.setdefault(project.id, threading.Lock())
+    with lock:
+        db.expire_all()  # see rows another run committed while we waited
+        created = _extract_requirements(db, project)
+        db.commit()  # commit before releasing the lock so the next run replaces these rows instead of adding to them
+        return created
+
+
+def _extract_requirements(db: Session, project: Project) -> list[Requirement]:
     docs = db.scalars(select(Document).where(Document.project_id == project.id, Document.kind == "technical")).all()
     docs = [d for d in docs if d.text.strip()]
     if not docs:
@@ -134,38 +246,70 @@ def extract_requirements(db: Session, project: Project) -> list[Requirement]:
     items: list[dict] | None = None
     method = "heuristic"
 
-    nx = nuextract(context[:12000], NUEXTRACT_TEMPLATE)
-    if nx and nx.get("requirements"):
-        items, method = nx["requirements"], "nuextract"
-    if not items and llm.available():
-        res = llm.complete_json(
-            "You extract procurement requirements from technical documents for GMT. Be faithful to the text; never invent.",
-            f"Extract every requirement. Return JSON: {{\"requirements\":[{{\"text\":str,\"category\":one of {CATEGORIES},"
-            f"\"mandatory\":bool (true if the document says must/shall/required/minimum/maximum),\"excerpt\":str (<=200 chars verbatim)}}]}}\n\n"
-            f"DOCUMENT:\n{context}")
+    if llm.available():  # the LLM labels, units and directions far better than the text extractor, so it goes first
+        res = llm.complete_json(EXTRACT_SYSTEM, EXTRACT_PROMPT.replace("{categories}", str(CATEGORIES)) + context, tier="strong")
         if isinstance(res, dict) and res.get("requirements"):
-            items, method = res["requirements"], "claude"
-    if not items:
+            items, method = res["requirements"], "llm"
+    if not items:  # fallback 1: NuExtract (verbatim text, weak structure)
+        nx = nuextract(context[:12000], NUEXTRACT_TEMPLATE)
+        if nx and nx.get("requirements"):
+            items, method = nx["requirements"], "nuextract"
+    if not items:  # fallback 2: rules
         items = heuristic_extract(context)
 
-    # keep manager-confirmed rows, replace the rest
-    db.execute(delete(Requirement).where(Requirement.project_id == project.id, Requirement.confirmed.is_(False)))
-    created = []
+    # Safety net 1, exact scan: any source line with a number+unit or standard code that the result lacks is added by rules
+    added_exact = 0
+    gaps = req_verify.uncovered_lines(context, items)
+    if gaps:
+        for h in heuristic_extract("\n".join(gaps)):
+            items.append(h)
+            added_exact += 1
+        for line in gaps:  # a line the rules could not split into a requirement is still kept verbatim
+            if not any(req_verify.tokens(line) <= req_verify.tokens(str(i.get("text", ""))) for i in items):
+                items.append({"text": line if len(line) >= 6 else line + " ", "mandatory": False, "category": "technical"})
+                added_exact += 1
+
+    # structure -> de-duplicate -> validate, then keep manager-confirmed rows and replace the rest
+    structured = []
     for it in items:
         text = str(it.get("text", "")).strip()
         if not text:
             continue
         cat = str(it.get("category") or "").lower()
         cat = cat if cat in CATEGORIES else "technical"
-        if cat in ("technical", "other"):  # model labels are loose: let the keyword rules sharpen them
+        if cat in ("technical", "other") and not it.get("category_locked"):  # model labels are loose: let the keyword rules sharpen them
             cat = next((c for c, rx in HEURISTIC_RULES if rx.search(text)), cat)
-        mand = it.get("mandatory") in (True, "true", "True", "yes", 1) or bool(MANDATORY.search(text))
-        r = Requirement(project_id=project.id, category=cat, text=text, mandatory=mand,
-                        constraint=infer_constraint(text, cat), source_document_id=single_doc,
-                        source_excerpt=str(it.get("excerpt", ""))[:300])
+        s = req_normalize.structure(text, cat, it)
+        if s["unit"] in ("days", "months", "years", "weeks") and (not any(ch.isdigit() for ch in str(s["value"]))
+                                                                  or re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(s["value"]))):
+            s["unit"] = ""  # "summer", "a year or two" and a calendar date are not a number of days
+        structured.append({**s, "text": text, "category": cat, "excerpt": str(it.get("excerpt", ""))[:300]})
+    # Safety net 3, LLM review (accepted only with a verbatim source quote); its additions go through the same structuring
+    review = req_verify.llm_review(context, structured)
+    for m in review["added"]:
+        text = str(m.get("text", "")).strip()
+        cat = str(m.get("category") or "").lower()
+        cat = cat if cat in CATEGORIES else "technical"
+        s = req_normalize.structure(text, cat, m)
+        s["normalized"] = {**(s["normalized"] or {}), "verification": {"by": "llm", "status": "added"}}
+        structured.append({**s, "text": text, "category": cat, "excerpt": text[:300]})
+    structured = req_normalize.dedupe_and_validate(structured)
+    # Safety net 2, grounding: every wording / number must exist in the source text
+    flagged = req_verify.ground(structured, context, check_wording=method.split("+")[0] in ("llm", "nuextract"))
+    method += f"+scan({added_exact})+review({review['status']})"
+
+    db.execute(delete(Requirement).where(Requirement.project_id == project.id, Requirement.confirmed.is_(False)))
+    created = []
+    for s in structured:
+        constraint = infer_constraint(s["text"], s["category"]) or req_normalize.constraint_for(s)
+        r = Requirement(project_id=project.id, category=s["category"], text=s["text"], mandatory=s["priority"] == "mandatory",
+                        constraint=constraint, source_document_id=single_doc, source_excerpt=s["excerpt"],
+                        label=s["label"], value=s["value"], unit=s["unit"], operator=s["operator"], priority=s["priority"],
+                        normalized=s["normalized"], issues=s["issues"])
         db.add(r)
         created.append(r)
-    audit.log(db, "ai", "requirements_extracted", project.id, "project", project.id, method=method, count=len(created))
+    audit.log(db, "ai", "requirements_extracted", project.id, "project", project.id, method=method, count=len(created), grounding_flags=flagged,
+              review={k: v for k, v in review.items() if k != "added"} | {"added": len(review["added"])})
     db.flush()
     return created
 
@@ -186,10 +330,28 @@ def open_questions(db: Session, project: Project) -> list[str]:
     qs = []
     reqs = db.scalars(select(Requirement).where(Requirement.project_id == project.id)).all()
     cats = {r.category for r in reqs}
+    # a requirement counts for a topic by what it SAYS, not only by the category a reader gave it (a "Delivery deadline" filed as technical
+    # must not make us ask whether a delivery deadline exists)
+    topic = {"delivery": re.compile(r"deliver|lead[- ]?time|on site by|mobilis", re.I), "warranty": re.compile(r"warrant|defects? liability", re.I),
+             "certification": re.compile(r"certif|\biso\s?\d|\bce\b|atex|\biec\b|\bmid\b|oiml", re.I), "budget": re.compile(r"budget", re.I)}
     for need, label in [("budget", "budget ceiling"), ("delivery", "delivery deadline"), ("warranty", "minimum warranty"),
                         ("certification", "required certifications")]:
-        if need not in cats:
+        if need not in cats and not any(topic[need].search(f"{r.label} {r.text}") and (r.value or r.category == need) for r in reqs):
             qs.append(f"The documents do not state a {label}. Is there one that is non-negotiable?")
+    # specific questions, built from what the document itself left unclear (these rows are also kept out of the RFQ until answered)
+    asked: set[str] = set()
+    for r in reqs:
+        why = rfq_text.uncertain_reason(r)
+        key = re.sub(r"\W+", "", (r.text or "").lower())
+        if why and key in asked:  # one question per sentence, even when it produced several rows
+            continue
+        if why:
+            asked.add(key)
+            qs.append(f"Confirm before we contact vendors: {r.label or r.category}: \"{re.sub(chr(32) + '+', chr(32), r.text or '')[:110]}\" ({why}). What is the firm requirement?")
+    conflicts = [r for r in reqs if any("Conflicts with" in i for i in (r.issues or []))]
+    if conflicts:
+        names = sorted({r.label for r in conflicts if r.label})[:4]
+        qs.append("The document gives different values for: " + ", ".join(names) + ". Which one applies?")
     if project.nda_required is None:
         qs.append("Is an NDA required before we share technical documents with vendors?")
     if project.nda_required and not project.nda_signed:
