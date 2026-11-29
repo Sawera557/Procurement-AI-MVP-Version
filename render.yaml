@@ -1,0 +1,49 @@
+# Render blueprint: one web service (Docker) + managed PostgreSQL. Secrets marked sync:false are entered in the Render dashboard.
+services:
+  - type: web
+    name: gmt-procurement-ai
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    plan: starter          # must stay a single always-on instance (background workers live in the process)
+    numInstances: 1
+    healthCheckPath: /api/health
+    envVars:
+      - key: PROCURE_DATABASE_URL
+        fromDatabase: { name: gmt-procure-db, property: connectionString }
+      - key: DEV_MODE
+        value: "false"
+      - key: ENABLE_SCHEDULER
+        value: "true"
+      - key: REQUIRE_LEGAL_ACT_CONFIRMATION
+        value: "true"
+      - key: STORAGE_BACKEND
+        value: google
+      - key: CORS_ORIGINS
+        sync: false
+      - key: API_TOKEN
+        sync: false
+      - key: LEGAL_TOKEN
+        sync: false
+      - key: SECRETS_KEY
+        sync: false
+      - key: MATON_API_KEY
+        sync: false
+      - key: DRIVE_FOLDER_ID
+        sync: false
+      - key: ACTIVITY_SHEET_ID
+        sync: false
+      - key: AGENTMAIL_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: NVIDIA_API_KEY
+        sync: false
+      - key: MANAGER_EMAILS
+        sync: false
+      - key: LEGAL_EMAIL
+        sync: false
+
+databases:
+  - name: gmt-procure-db
+    plan: basic-256mb
