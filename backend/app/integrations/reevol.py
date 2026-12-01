@@ -26,8 +26,8 @@ def uk_suppliers(brief: str, limit: int = 10) -> list[dict]:
             try:
                 pr = httpx.get(f"{BASE}/suppliers/{m['slug']}", timeout=20)
                 site = ((pr.json().get("supplier") or {}).get("websitePublic") or "") if pr.status_code == 200 else ""
-            except Exception:
-                pass
+            except (httpx.HTTPError, ValueError) as exc:  # the profile page is optional; keep the supplier without a website
+                log.debug("Reevol profile %s unavailable: %s", m.get("slug"), exc)
             if site and not site.startswith("http"):
                 site = "https://" + site
             out.append({"name": (m.get("legalNameEn") or "").strip(), "website": site, "city": m.get("hqCity") or "",

@@ -153,13 +153,13 @@ def parse_json(text: str | None):
         text = fence.group(1).strip()
     try:
         return json.loads(text)
-    except Exception:
+    except ValueError:  # JSONDecodeError is a ValueError; fall through to the embedded-JSON search
         pass
     m = re.search(r"(\{.*\}|\[.*\])", text, re.S)
     if m:
         try:
             return json.loads(m.group(1))
-        except Exception:
+        except ValueError:
             return None
     return None
 

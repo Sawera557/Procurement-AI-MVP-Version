@@ -59,7 +59,7 @@ def _tracked_by_git(path: Path) -> bool:
             try:
                 r = subprocess.run(["git", "ls-files", "--error-unmatch", str(path.resolve())], cwd=d, capture_output=True, timeout=5)
                 return r.returncode == 0
-            except Exception:
+            except (OSError, subprocess.SubprocessError):
                 return False
         d = d.parent
     return False

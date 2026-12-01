@@ -319,6 +319,6 @@ def recover_all() -> int:
         try:
             advance(pid)
             n += 1
-        except Exception:
-            pass
+        except Exception:  # one broken project must not stop recovery of the others
+            log.exception("workflow recovery failed for project %s", pid)
     return n

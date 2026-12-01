@@ -177,7 +177,8 @@ def site_profile(domain: str) -> dict:
             r = httpx.get(f"https://{domain}{path}", headers=UA, timeout=12, follow_redirects=True)
             if r.status_code >= 400:
                 continue
-        except Exception:
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
+            log.debug("site fetch failed for %s%s: %s", domain, path, exc)
             continue
         raw = _html.unescape(r.text)
         if not site_name:

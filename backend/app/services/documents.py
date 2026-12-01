@@ -41,8 +41,8 @@ def parse_bytes(filename: str, data: bytes) -> str:
                 if len(txt) < 20:  # scanned page -> OCR
                     try:
                         txt = _ocr_image_bytes(page.get_pixmap(dpi=200).tobytes("png")) or txt
-                    except Exception:
-                        pass
+                    except Exception as exc:  # fitz raises RuntimeError and others; keep whatever text the page had
+                        log.warning("OCR of PDF page %d failed: %s", i + 1, exc)
                 parts.append(f"[page {i + 1}]\n{txt}")
         return "\n\n".join(parts)
     if ext in (".xlsx", ".xlsm"):
