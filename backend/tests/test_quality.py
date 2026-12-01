@@ -218,3 +218,18 @@ def test_model_consensus_flags_disagreement_and_takes_majority():
     split = [("a", {"price": 73500}), ("b", {"price": 1200}), ("c", {"price": 73500})]
     d, _, _ = resp.consensus(split)
     assert d["price"] == 73500 and d["price_confidence"] == "low" and "disagreed" in d["notes"]
+
+
+def test_non_ascii_tokens_are_rejected_not_500(client, monkeypatch):
+    from app.config import get_settings
+    s = get_settings()
+    monkeypatch.setattr(s, "api_token", "x" * 40)
+    r = client.get("/api/projects", headers={"Authorization": "Bearer ".encode() + "é".encode("utf-8")})
+    assert r.status_code == 401
+    monkeypatch.setattr(s, "legal_token", "legal-secret")
+    from app.api import check_legal_token
+    from fastapi import HTTPException
+    import pytest
+    with pytest.raises(HTTPException) as e:
+        check_legal_token("é")
+    assert e.value.status_code == 403
