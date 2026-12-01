@@ -13,6 +13,20 @@ from . import vendor_quality
 from .compliance import evaluate_vendor_compliance, merged_response_data, price_gbp
 
 WEIGHTS = {"technical": 0.30, "cost": 0.25, "delivery": 0.15, "reputation": 0.20, "relationship": 0.10}
+FACTORS_LABELS = {"technical": "Technical fit", "cost": "Cost", "delivery": "Delivery", "reputation": "Reputation", "relationship": "Relationship"}
+PRESETS = {  # one-click priorities for the manager; each sums to 1.0
+    "balanced": {"label": "Balanced", **WEIGHTS},
+    "lowest_price": {"label": "Lowest price", "technical": 0.25, "cost": 0.45, "delivery": 0.10, "reputation": 0.15, "relationship": 0.05},
+    "fastest_delivery": {"label": "Fastest delivery", "technical": 0.25, "cost": 0.15, "delivery": 0.40, "reputation": 0.15, "relationship": 0.05},
+    "lowest_risk": {"label": "Lowest risk", "technical": 0.35, "cost": 0.10, "delivery": 0.10, "reputation": 0.30, "relationship": 0.15},
+}
+
+
+def weights_for(project: Project) -> dict[str, float]:
+    """The purchase's own priorities (normalised to sum to 1), or the defaults."""
+    w = {k: float((project.score_weights or {}).get(k, 0) or 0) for k in WEIGHTS}
+    total = sum(w.values())
+    return {k: v / total for k, v in w.items()} if total > 0 else dict(WEIGHTS)
 _word = re.compile(r"[a-z0-9]{4,}")
 
 
@@ -130,6 +144,14 @@ def score_vendors(db: Session, project: Project, reshortlist: bool = True) -> li
     reqs = db.scalars(select(Requirement).where(Requirement.project_id == project.id)).all()
     datas = {v.id: merged_response_data(db, v.id) for v in vendors}
     gbp = {vid: price_gbp(d) for vid, d in datas.items()}
+    # Lifetime cost: when every quoted supplier has told us its running cost, rank on price + running cost over the horizon (like for like).
+    quoted = [vid for vid, g in gbp.items() if g]
+    lifetime_mode = len(quoted) >= 2 and all(isinstance(datas[vid].get("annual_running_cost"), (int, float)) for vid in quoted)
+    if lifetime_mode:
+        for vid in quoted:
+            d = datas[vid]
+            years = d.get("lifetime_years") or 10
+            gbp[vid] = round(gbp[vid] * (1 + years * d["annual_running_cost"] / d["price"]), 2)
     prices = [p for p in gbp.values() if p]
     # an implausibly low quote must not set the benchmark everyone else is scored against
     med = statistics.median(prices) if len(prices) >= 3 else None
@@ -205,10 +227,12 @@ def score_vendors(db: Session, project: Project, reshortlist: bool = True) -> li
         if not v.email and not any(c.get("email") for c in v.contacts or []):
             missing.append("contact email")
 
+        if lifetime_mode and basis.get("cost") and gbp.get(v.id):
+            basis["cost"] = "Scored on lifetime cost (price plus running costs over the comparison period). " + basis["cost"]
         basis["level"] = "quoted" if d.get("price") else "preliminary"  # preliminary = public evidence only, no quotation yet
         scores = {"technical": t, "cost": round(cost, 1), "delivery": round(deliv, 1),
                   "reputation": rep, "relationship": rel}
-        total = sum(scores[k] * w for k, w in WEIGHTS.items())
+        total = sum(scores[k] * w for k, w in weights_for(project).items())
         comp = evaluate_vendor_compliance(db, v)
         fails = [c["text"] for c in comp.values() if c["result"] == "fail"]
         if fails:

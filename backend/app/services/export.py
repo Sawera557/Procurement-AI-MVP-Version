@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from ..models import OutreachEmail, Project, Requirement, Vendor, VendorResponse
 from . import documents, selection
 from .compliance import merged_response_data, price_gbp
-from .evaluation import SHORTLIST_MAX, SHORTLIST_MIN, WEIGHTS, score_vendors
+from .evaluation import SHORTLIST_MAX, SHORTLIST_MIN, score_vendors, weights_for
 
 NAVY, BLUE, GREY = "1F3864", "2F5597", "F2F2F2"
 FONT = "Calibri"
@@ -120,6 +120,7 @@ def _page(ws, freeze: str | None = None, landscape: bool = True, tab: str | None
 
 def build_workbook(db: Session, project: Project) -> bytes:
     _names.clear()
+    WEIGHTS = weights_for(project)  # this purchase's own priorities
     comp = selection.build_comparison(db, project)  # re-scores and ranks, so the file always matches the dashboard
     score_vendors(db, project, reshortlist=True)  # then settle the ranks and the 3-5 vendor shortlist (status + flag) for the file
     all_v = list(db.scalars(select(Vendor).where(Vendor.project_id == project.id)))

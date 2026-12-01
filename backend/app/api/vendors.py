@@ -115,3 +115,39 @@ def rescore(pid: int, db: Session = Depends(get_db)):
     evaluation.score_vendors(db, p, reshortlist=p.stage in ("evaluation", "outreach"))
     db.commit()
     return list_vendors(pid, db)
+
+
+class PrioritiesIn(BaseModel):
+    preset: str = ""  # balanced | lowest_price | fastest_delivery | lowest_risk
+    weights: dict[str, float] = {}  # or custom: technical, cost, delivery, reputation, relationship (any scale; normalised)
+
+
+def _priorities_out(p: Project) -> dict:
+    w = evaluation.weights_for(p)
+    active = next((k for k, pr in evaluation.PRESETS.items() if all(abs(pr[f] - w[f]) < 0.005 for f in evaluation.WEIGHTS)), "custom")
+    return {"weights": {k: round(v, 3) for k, v in w.items()}, "active": active,
+            "presets": [{"key": k, "label": pr["label"]} for k, pr in evaluation.PRESETS.items()]}
+
+
+@router.get("/projects/{pid}/priorities")
+def get_priorities(pid: int, db: Session = Depends(get_db)):
+    return _priorities_out(get_project(db, pid))
+
+
+@router.put("/projects/{pid}/priorities")
+def set_priorities(pid: int, body: PrioritiesIn, db: Session = Depends(get_db)):
+    """What matters most for this purchase. Re-scores every supplier straight away."""
+    p = get_project(db, pid)
+    if body.preset:
+        if body.preset not in evaluation.PRESETS:
+            raise HTTPException(400, "Unknown preset")
+        new = {k: evaluation.PRESETS[body.preset][k] for k in evaluation.WEIGHTS}
+    else:
+        new = {k: max(0.0, float(body.weights.get(k, 0))) for k in evaluation.WEIGHTS}
+        if sum(new.values()) <= 0:
+            raise HTTPException(400, "Give at least one priority a weight above zero")
+    p.score_weights = new
+    audit.log(db, "manager", "priorities_changed", pid, "project", pid, preset=body.preset or "custom")
+    evaluation.score_vendors(db, p, reshortlist=p.stage in ("evaluation", "outreach"))
+    db.commit()
+    return _priorities_out(p)

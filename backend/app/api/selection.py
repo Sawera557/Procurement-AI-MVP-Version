@@ -34,6 +34,19 @@ def research_reputation(pid: int, db: Session = Depends(get_db)):
     return {"researched": res}
 
 
+@router.get("/projects/{pid}/decision-pack")
+def decision_pack(pid: int, db: Session = Depends(get_db)):
+    """Printable HTML for the board and auditors (browser: Print > Save as PDF)."""
+    from fastapi.responses import HTMLResponse
+
+    from ..services import decision_pack as pack
+    p = get_project(db, pid)
+    html = pack.build_pack(db, p)
+    audit.log(db, "manager", "decision_pack_generated", pid, "project", pid)
+    db.commit()
+    return HTMLResponse(html)
+
+
 @router.get("/projects/{pid}/export.xlsx")
 def export_xlsx(pid: int, db: Session = Depends(get_db)):
     """Excel report: every vendor found, the AI's ranking and scores, quotes, pros/cons/risks and the requirements. Also kept in storage."""

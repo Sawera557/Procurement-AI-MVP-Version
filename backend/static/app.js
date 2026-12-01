@@ -101,6 +101,24 @@ async function render(force) {
 }
 setInterval(() => render(false), 5000);
 
+const pcard = (p) => { const i = Math.max(0, STEPS.findIndex((s) => s.stage === p.stage)); return `<div class="pcard"><a class="plink" href="#/p/${p.id}">
+    <div class="row"><strong>${esc(p.name)}</strong> ${badge("GMT-P" + p.id, "")}${p.pending_approvals ? badge("needs you", "warn") : p.stage === "closed" ? badge("completed", "ok") : ""}</div>
+    <div class="small muted">${esc(p.status)}</div><div class="bar" style="margin-top:8px"><div style="width:${Math.round(((i + 1) / STEPS.length) * 100)}%"></div></div>
+    <div class="small muted" style="margin-top:4px">Step ${i + 1} of ${STEPS.length}: ${esc(STEPS[i].label)}</div></a>
+    ${projActions(p)}</div>`; };
+const gbp = (n) => "£" + Math.round(n).toLocaleString();
+const packageBlocks = (projects) => {
+  const groups = {};
+  projects.forEach((p) => (groups[p.package || ""] = groups[p.package || ""] || []).push(p));
+  const names = Object.keys(groups).filter(Boolean).sort();
+  const pkg = (name) => { const lots = groups[name], priced = lots.filter((l) => l.best_price_gbp), total = priced.reduce((a, l) => a + l.best_price_gbp, 0), need = lots.filter((l) => l.pending_approvals).length;
+    return `<div class="card pkg"><div class="row"><h2 style="margin:0">${esc(name)}</h2>${badge(lots.length + " lot" + (lots.length > 1 ? "s" : ""), "gray")}${need ? badge(need + " need you", "warn") : ""}<span class="right"></span><button class="ghost sm" data-a="addLot" data-pkg="${esc(name)}">Add a lot</button></div>
+    <p class="small muted" style="margin:6px 0 10px">${priced.length ? `Package total so far <strong>${gbp(total)}</strong> from ${priced.length} of ${lots.length} lots quoted (selected or cheapest compliant-looking quote per lot).` : "No lot has a quote yet."}</p>
+    <div class="plist">${lots.map(pcard).join("")}</div></div>`; };
+  const single = groups[""] || [];
+  return names.map(pkg).join("") + (single.length ? `<h3 class="sect">${names.length ? "Single purchases" : "Your purchases"}</h3><div class="plist">${single.map(pcard).join("")}</div>` : "");
+};
+
 async function homePage() {
   const [projects, health] = await Promise.all([api("/projects"), api("/health")]);
   const ents = Object.entries(health.integrations), live = ents.filter(([, v]) => v).length;
@@ -109,18 +127,16 @@ async function homePage() {
   <div class="row topbar"><div class="brand"><span class="logo">P</span><strong>Your Procurement Partner</strong></div><span class="right"></span>${micTop()}</div>
   ${S.msg ? banner(esc(S.msg.text), S.msg.c) : ""}
   <div class="card hero-lg"><h1>Source the right supplier, with confidence.</h1><p class="muted" style="margin:-4px 0 14px">Name your purchase and your Procurement Partner will take it from specification to contract, with you approving every decision.</p>
-    <div class="row"><input id="np-name" style="flex:1" placeholder="Name your purchase, e.g. Biomethane compressor package"><button class="lg" data-a="createProject">Get started</button></div>
+    ${dropzone("start", "Drop your specification here to start (PDF, Word or Excel)")}
+    <p class="muted small" style="text-align:center;margin:10px 0 6px">or just name it</p>
+    <div class="row"><input id="np-name" style="flex:1" placeholder="Name your purchase, e.g. Biomethane compressor package"><input id="np-pkg" style="width:230px" placeholder="Package (optional)" title="Group several lots of one big purchase"><button class="lg" data-a="createProject">Get started</button></div>
 </div>
-  ${projects.length ? `<h3 class="sect">Your purchases</h3><div class="plist">${projects.map((p) => { const i = Math.max(0, STEPS.findIndex((s) => s.stage === p.stage)); return `<div class="pcard"><a class="plink" href="#/p/${p.id}">
-    <div class="row"><strong>${esc(p.name)}</strong> ${badge("GMT-P" + p.id, "")}${p.pending_approvals ? badge("needs you", "warn") : p.stage === "closed" ? badge("completed", "ok") : ""}</div>
-    <div class="small muted">${esc(p.status)}</div><div class="bar" style="margin-top:8px"><div style="width:${Math.round(((i + 1) / STEPS.length) * 100)}%"></div></div>
-    <div class="small muted" style="margin-top:4px">Step ${i + 1} of ${STEPS.length}: ${esc(STEPS[i].label)}</div></a>
-    ${projActions(p)}</div>`; }).join("")}</div>` : ""}
+  ${projects.length ? packageBlocks(projects) : ""}
   <details class="foot"><summary>Connections (${live} of ${ents.length} live)</summary><div class="pill-row" style="margin-top:8px">${integ}</div>
   <button class="ghost sm" data-a="tokens">Access tokens</button></details></div>`;
 }
 
-const projActions = (p) => `<div class="pactions"><button class="ghost sm" data-a="editProject" data-id="${p.id}" data-name="${esc(p.name)}">Edit</button>${p.stage === "closed" ? "" : `<button class="ghost sm ok-t" data-a="completeProject" data-id="${p.id}">Completed</button>`}<button class="ghost sm del" data-a="deleteProject" data-id="${p.id}" data-name="${esc(p.name)}">Delete</button></div>`;
+const projActions = (p) => `<div class="pactions"><button class="ghost sm" data-a="editProject" data-id="${p.id}" data-name="${esc(p.name)}">Edit</button><button class="ghost sm" data-a="setPackage" data-id="${p.id}" data-pkg="${esc(p.package || "")}">Package</button>${p.stage === "closed" ? "" : `<button class="ghost sm ok-t" data-a="completeProject" data-id="${p.id}">Completed</button>`}<button class="ghost sm del" data-a="deleteProject" data-id="${p.id}" data-name="${esc(p.name)}">Delete</button></div>`;
 const micTop = () => `<button class="mic-top ${V.on ? "on" : ""}" data-a="voice" title="${V.supported ? "Talk to your Procurement Partner" : "Voice needs Chrome or Edge"}"><span class="mi">🎙</span><span>${V.on ? (V.speaking ? "Speaking" : V.busy ? "Thinking" : V.listening ? "Listening" : "Voice on") : "Talk"}</span></button>`;
 
 function humanize(a) {
@@ -378,19 +394,33 @@ TAB.Responses = async (p) => {
   <td class="small">${esc((r.extracted.certifications || []).join(", ") || "n/a")}</td><td>${r.missing.map((m) => badge(m, "warn")).join(" ")}</td><td class="small">${when(r.created_at)}</td></tr>`).join("")}</tbody></table></div>`;
 };
 
+const quoteForm = (v) => !v ? "" : `<div class="card" style="border-color:var(--brand)"><h3 style="margin-top:0">Check ${esc(v.name)}'s figures</h3>
+  <p class="small muted">The AI read these from the supplier's reply. Correct anything that looks wrong; your figures are saved as checked and the ranking updates.</p>
+  <div class="grid2"><div class="col"><label class="small">Total price<input id="q-price" type="number" min="0" value="${v.price ?? ""}"></label><label class="small">Currency<input id="q-cur" value="${esc(v.currency || "")}" placeholder="GBP"></label>
+  <label class="small">Delivery (days)<input id="q-del" type="number" min="1" value="${v.delivery_days ?? ""}"></label></div>
+  <div class="col"><label class="small">Warranty (months)<input id="q-war" type="number" min="1" value="${v.warranty_months ?? ""}"></label><label class="small">Running cost per year (energy, consumables, maintenance)<input id="q-run" type="number" min="0" value="${v.annual_running_cost ?? ""}"></label>
+  <label class="small">Years to compare over<input id="q-yrs" type="number" min="1" max="50" value="${v.lifetime_years ?? 10}"></label></div></div>
+  <div class="row" style="margin-top:10px"><button data-a="saveFigures" data-v="${v.vendor_id}">Save as checked</button><button class="ghost" data-a="checkFigures" data-v="0">Cancel</button></div></div>`;
+const PRIO_HELP = { balanced: "Even mix of fit, price, delivery and reputation", lowest_price: "Price counts most", fastest_delivery: "Delivery time counts most", lowest_risk: "Proven suppliers and technical fit count most" };
 TAB.Compare = async (p) => {
-  const c = await api(`/projects/${p.id}/comparison`);
+  const [c, pr] = await Promise.all([api(`/projects/${p.id}/comparison`), api(`/projects/${p.id}/priorities`)]);
+  const prios = `<div class="card"><h3 style="margin-top:0">What matters most for this purchase?</h3><div class="row">${pr.presets.map((x) => `<button class="${x.key === pr.active ? "" : "ghost"} sm" title="${esc(PRIO_HELP[x.key] || "")}" data-a="priority" data-k="${x.key}">${esc(x.label)}</button>`).join("")}${pr.active === "custom" ? badge("custom mix", "gray") : ""}</div><p class="small muted" style="margin:8px 0 0">Suppliers are re-ranked as soon as you choose. ${esc(PRIO_HELP[pr.active] || "")}</p></div>`;
   const sel = p.pending_approvals.find((a) => a.type === "vendor_selection");
   const vs = c.vendors;
   const li = (a) => `<ul class="tight small">${a.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
-  const rows = [["Rank / score", (v) => `<strong>#${v.rank} · ${v.total_score}</strong>`], ["Price", (v) => money(v.price, v.currency)], ["Delivery", (v) => (v.delivery_days ? v.delivery_days + " days" : "n/a")],
+  const rows = [["Rank / score", (v) => `<strong>#${v.rank} · ${v.total_score}</strong>`], ["Price", (v) => money(v.price, v.currency) + (v.verified ? " " + badge("checked", "ok") : "")],
+    ["Running cost / year", (v) => (v.annual_running_cost ? money(v.annual_running_cost, v.currency) : '<span class="muted">not entered</span>')],
+    ["Lifetime cost", (v) => (v.lifetime_cost ? `<strong>${money(v.lifetime_cost, v.currency)}</strong><div class="small muted">over ${v.lifetime_years} years</div>` : '<span class="muted">add running cost</span>')],
+    ["Figures", (v) => `<button class="ghost sm" data-a="checkFigures" data-v="${v.vendor_id}">Check / edit</button>`], ["Delivery", (v) => (v.delivery_days ? v.delivery_days + " days" : "n/a")],
     ["Warranty", (v) => (v.warranty_months ? v.warranty_months + " months" : "n/a")], ["Certifications", (v) => esc((v.certifications || []).join(", ") || "n/a")], ["Payment terms", (v) => esc(v.payment_terms || "n/a")],
     ["Non-negotiables", (v) => badge(v.compliant ? "all met / no failure" : "FAILS", v.compliant ? "ok" : "bad")], ["Previous GMT vendor", (v) => (v.previous_relationship ? "Yes" : "No")],
     ["Pros", (v) => li(v.pros)], ["Cons", (v) => li(v.cons)], ["Risks / open items", (v) => li(v.risks)]];
-  return `<div class="card"><h2>AI recommendation</h2><p>${esc(c.recommendation.summary)}</p>
+  return `${prios}<div class="card"><h2>AI recommendation</h2><p>${esc(c.recommendation.summary)}</p>
   <button class="ghost" data-a="researchRep">Research public reputation of the shortlist</button>
   <button class="ghost" data-a="exportXlsx">Download vendor ranking (Excel)</button>
+  <button class="ghost" data-a="decisionPack">Open decision pack (print / PDF)</button>
   ${p.stage === "monitoring" ? '<button data-a="prepSel">Start vendor selection</button>' : ""}${p.stage === "selection" && !p.selected_vendor_id ? '<button class="ghost" data-a="resumeMon">Not ready, keep collecting offers</button>' : ""}</div>
+  ${S.tmp.qv ? quoteForm(vs.find((x) => x.vendor_id === S.tmp.qv)) : ""}
   ${vs.length ? `<div class="card" style="overflow-x:auto"><h2>Side-by-side comparison</h2>${c.non_negotiables.length ? `` : ""}
   <table class="cmp"><thead><tr><th></th>${vs.map((v) => `<th>${esc(v.name)}${v.vendor_id === c.recommendation.vendor_id ? " " + badge("AI top pick", "ok") : ""}${v.vendor_id === p.selected_vendor_id ? " " + badge("selected", "ok") : ""}</th>`).join("")}</tr></thead><tbody>
   ${rows.map(([l, f]) => `<tr><td>${l}</td>${vs.map((v) => `<td>${f(v)}</td>`).join("")}</tr>`).join("")}
@@ -435,9 +465,11 @@ const ACT = {
   saveTok: () => { localStorage.gmt_api = (val("tok-in") || "").trim(); render(true); },
   tokens: () => { const a = prompt("API token (leave blank if none)", tok.api); if (a !== null) localStorage.gmt_api = a; const l = prompt("Legal token (GMT legal team only)", tok.legal); if (l !== null) localStorage.gmt_legal = l; render(true); },
   editProject: guard(async (el) => { const n = prompt("Rename this purchase", el.dataset.name); if (n === null) return; if (n.trim().length < 2) { flash("Name must be at least 2 characters.", "warn"); return; } await api(`/projects/${el.dataset.id}`, "PATCH", { name: n.trim() }); render(true); }),
+  addLot: guard(async (el) => { const n = prompt(`Name the new lot in "${el.dataset.pkg}"`, ""); if (n === null) return; if (n.trim().length < 2) { flash("Name must be at least 2 characters.", "warn"); return; } const p = await api("/projects", "POST", { name: n.trim(), package: el.dataset.pkg }); location.hash = `#/p/${p.id}`; }),
+  setPackage: guard(async (el) => { const n = prompt("Put this purchase in a package (leave empty to remove). Lots of one package are shown together with a combined total.", el.dataset.pkg || ""); if (n === null) return; await api(`/projects/${el.dataset.id}`, "PATCH", { package: n.trim() }); render(true); }),
   completeProject: guard(async (el) => { if (!confirm("Mark this purchase as completed?")) return; await api(`/projects/${el.dataset.id}/complete`, "POST"); render(true); }),
   deleteProject: guard(async (el) => { if (!confirm(`Permanently delete "${el.dataset.name}" and all its documents, suppliers and emails? This cannot be undone.`)) return; await api(`/projects/${el.dataset.id}`, "DELETE"); if (S.pid == el.dataset.id) location.hash = "#/"; else render(true); }),
-  createProject: async () => { if (val("np-name").trim().length < 2) { flash("Please enter a name for this purchase first.", "warn"); return; } const p = await api("/projects", "POST", { name: val("np-name") }); location.hash = `#/p/${p.id}`; },
+  createProject: async () => { if (val("np-name").trim().length < 2) { flash("Please enter a name for this purchase first.", "warn"); return; } const p = await api("/projects", "POST", { name: val("np-name"), package: val("np-pkg").trim() }); location.hash = `#/p/${p.id}`; },
   decide: async (el) => { await api(`/approvals/${el.dataset.id}/decide`, "POST", { decision: el.dataset.d }); render(true); },
   approveEmails: async (el) => {
     const a = (await api(`/projects/${pid()}/approvals`)).find((x) => x.id == el.dataset.id);
@@ -471,6 +503,18 @@ const ACT = {
   vPrev: async (el) => { await api(`/vendors/${el.dataset.id}`, "PATCH", { previous_gmt_relationship: el.checked }); render(true); },
   vMail: async (el) => { await api(`/vendors/${el.dataset.id}`, "PATCH", { email: val("v-mail-" + el.dataset.id) }); flash("Email saved.", "ok"); },
   vStatus: async (el) => { await api(`/vendors/${el.dataset.id}`, "PATCH", { status: el.dataset.s }); render(true); },
+  decisionPack: async () => {  // fetched with the access token (if any), then shown in a new tab ready to print
+    const r = await fetch(`/api/projects/${pid()}/decision-pack`, { headers: tok.api ? { Authorization: "Bearer " + tok.api } : {} });
+    if (!r.ok) throw new Error("Could not build the decision pack.");
+    window.open(URL.createObjectURL(new Blob([await r.text()], { type: "text/html" })), "_blank");
+  },
+  checkFigures: (el) => { S.tmp.qv = +el.dataset.v || null; render(true); },
+  saveFigures: async (el) => {
+    const n = (id) => (val(id) === "" ? undefined : Number(val(id)));
+    await api(`/projects/${pid()}/vendors/${el.dataset.v}/quote`, "PUT", { price: n("q-price"), currency: val("q-cur").trim().toUpperCase(), delivery_days: n("q-del"), warranty_months: n("q-war"), annual_running_cost: n("q-run"), lifetime_years: n("q-yrs") });
+    S.tmp.qv = null; flash("Figures saved and suppliers re-ranked.", "ok");
+  },
+  priority: async (el) => { await api(`/projects/${pid()}/priorities`, "PUT", { preset: el.dataset.k }); flash("Suppliers re-ranked.", "ok"); },
   rescore: async () => { await api(`/projects/${pid()}/vendors/rescore`, "POST"); render(true); },
   gmail: async () => { const r = await api(`/projects/${pid()}/outreach/connect-gmail`, "POST", { address: val("gmail"), api_key: val("gmail-key") }); flash(r.simulated ? "Connected in SIMULATED mode (no client Maton key saved, nothing will really be sent)." : "Connected: " + r.address, "ok"); render(true); },
   reuseGmail: guard(async (el) => { if (!confirm(`Use ${el.dataset.addr} (and its saved Maton key) for this purchase too?`)) return; await api(`/projects/${pid()}/outreach/gmail-reuse`, "POST", { from_project_id: +el.dataset.from, confirm: true }); flash("Gmail connected from your earlier purchase.", "ok"); render(true); }),
@@ -513,6 +557,16 @@ document.addEventListener("drop", (e) => { const dz = e.target.closest(".dz"); i
 
 async function handleFiles(kind, files) {
   try {
+    if (kind === "start") {  // one drop: create the purchase from the file name, read the spec, open the new purchase
+      const f = files[0]; if (!f) return;
+      flash("Reading your specification…");
+      const name = f.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim().slice(0, 120) || "New purchase";
+      const p = await api("/projects", "POST", { name });
+      const r = await upload(`/projects/${p.id}/documents`, f, { kind: "technical" });
+      if (r.warning) flash(f.name + ": " + r.warning, "warn");
+      location.hash = `#/p/${p.id}`;
+      return;
+    }
     for (const f of files) {
       if (kind === "docs") { const r = await upload(`/projects/${pid()}/documents`, f, { kind: "technical" }); if (r.warning) flash(f.name + ": " + r.warning, "warn"); }
       else if (kind === "template") await upload(`/projects/${pid()}/documents`, f, { kind: "template" });

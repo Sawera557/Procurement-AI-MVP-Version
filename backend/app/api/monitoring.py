@@ -9,7 +9,7 @@ from .. import audit
 from ..db import get_db
 from ..models import Vendor, VendorResponse, WorkerRun
 from ..services.negotiation import DEFAULT_BOUNDS
-from .common import get_project, router, row
+from .common import _own, get_project, router, row
 
 
 # =============================================================== monitoring / negotiation
@@ -54,3 +54,31 @@ def run_worker_now(pid: int, name: str):
 @router.get("/workers/runs")
 def worker_runs(db: Session = Depends(get_db)):
     return [row(r) for r in db.scalars(select(WorkerRun).order_by(WorkerRun.id.desc()).limit(30))]
+
+
+class QuoteIn(BaseModel):
+    price: float | None = Field(default=None, gt=0)
+    currency: str = ""
+    delivery_days: int | None = Field(default=None, gt=0)
+    warranty_months: int | None = Field(default=None, gt=0)
+    annual_running_cost: float | None = Field(default=None, ge=0)  # energy, consumables, maintenance per year
+    lifetime_years: int | None = Field(default=None, gt=0, le=50)
+
+
+@router.put("/projects/{pid}/vendors/{vid}/quote")
+def confirm_quote(pid: int, vid: int, body: QuoteIn, db: Session = Depends(get_db)):
+    """The manager checks or corrects the figures read from a supplier's reply. Recorded as a new, verified response so the
+    original extraction stays on file, and the supplier is re-ranked straight away."""
+    from ..services import evaluation
+    get_project(db, pid)
+    v = _own(db, Vendor, vid, pid)
+    data = {k: val for k, val in body.model_dump().items() if val not in (None, "")}
+    if not data:
+        raise HTTPException(400, "Enter at least one figure")
+    db.add(VendorResponse(project_id=pid, vendor_id=vid, extracted={**data, "price_confidence": "high", "verified_by_manager": True}, missing=[]))
+    if v.status in ("candidate", "shortlisted", "contacted"):
+        v.status = "responded"
+    audit.log(db, "manager", "quote_confirmed", pid, "vendor", vid, **data)
+    evaluation.score_vendors(db, get_project(db, pid), reshortlist=False)
+    db.commit()
+    return {"ok": True, "vendor_id": vid, **data}

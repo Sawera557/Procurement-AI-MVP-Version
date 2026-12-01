@@ -8,6 +8,9 @@ from .compliance import merged_response_data
 from .evaluation import score_vendors
 
 
+LIFETIME_YEARS = 10  # default horizon for the lifetime-cost row
+
+
 def build_comparison(db: Session, project: Project) -> dict:
     ranked = [v for v in score_vendors(db, project, reshortlist=False) if v.status in ("responded", "contacted", "selected")]
     reqs = db.scalars(select(Requirement).where(Requirement.project_id == project.id,
@@ -41,7 +44,10 @@ def build_comparison(db: Session, project: Project) -> dict:
                      "status": v.status, "price": d.get("price"), "currency": d.get("currency"),
                      "delivery_days": d.get("delivery_days"), "warranty_months": d.get("warranty_months"),
                      "certifications": d.get("certifications", []), "payment_terms": d.get("payment_terms"),
-                     "validity": d.get("validity"), "compliant": not fails, "pros": pros, "cons": cons, "risks": risks,
+                     "validity": d.get("validity"), "compliant": not fails,
+                     "annual_running_cost": d.get("annual_running_cost"), "lifetime_years": d.get("lifetime_years") or LIFETIME_YEARS,
+                     "lifetime_cost": (d["price"] + (d.get("lifetime_years") or LIFETIME_YEARS) * d["annual_running_cost"]) if d.get("price") and d.get("annual_running_cost") else None,
+                     "verified": bool(d.get("verified_by_manager")), "pros": pros, "cons": cons, "risks": risks,
                      "previous_relationship": v.previous_gmt_relationship})
     eligible = [r for r in rows if r["compliant"] and r["price"]]
     top = max(eligible, key=lambda r: r["total_score"], default=None)

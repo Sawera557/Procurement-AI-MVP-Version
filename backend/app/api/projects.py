@@ -21,11 +21,12 @@ class ProjectIn(BaseModel):
     name: str = Field(min_length=2)
     description: str = ""
     manager_email: str = ""
+    package: str = Field(default="", max_length=120)  # optional: the big purchase this is one lot of
 
 
 @router.post("/projects")
 def create_project(body: ProjectIn, db: Session = Depends(get_db)):
-    p = Project(name=body.name, description=body.description,
+    p = Project(name=body.name, description=body.description, package=body.package.strip(),
                 manager_email=(body.manager_email or (get_settings().manager_email_list or [""])[0]).lower())
     db.add(p)
     db.flush()
@@ -39,6 +40,22 @@ def create_project(body: ProjectIn, db: Session = Depends(get_db)):
     return project_detail(p.id, db)
 
 
+def _best_quote(db: Session, p: Project) -> dict:
+    """The quote that stands for this lot in a package total: the selected supplier's, else the cheapest comparable quote (GBP)."""
+    from ..services.compliance import merged_response_data, price_gbp
+    best = None  # (gbp, name, is_selected)
+    for v in db.scalars(select(Vendor).where(Vendor.project_id == p.id, Vendor.status != "rejected")):
+        g = price_gbp(merged_response_data(db, v.id))
+        if not g:
+            continue
+        if v.id == p.selected_vendor_id:
+            best = (g, v.name, True)
+            break
+        if best is None or g < best[0]:
+            best = (g, v.name, False)
+    return {"best_price_gbp": best[0] if best else None, "best_vendor": best[1] if best else "", "best_is_selected": bool(best and best[2])}
+
+
 @router.get("/projects")
 def list_projects(include_archived: bool = False, db: Session = Depends(get_db)):
     out = []
@@ -48,7 +65,8 @@ def list_projects(include_archived: bool = False, db: Session = Depends(get_db))
     for p in db.scalars(q):
         pend = db.scalars(select(Approval).where(Approval.project_id == p.id, Approval.status == "pending").order_by(Approval.id)).all()
         summ = blockers_svc.summary(blockers_svc.project_blockers(db, p))
-        out.append({**row(p), "pending_approvals": len(pend), "pending_titles": [a.title for a in pend],
+        best = _best_quote(db, p)
+        out.append({**row(p), "pending_approvals": len(pend), "pending_titles": [a.title for a in pend], **best,
                     "blocked": summ["blocked"], "next_step": summ["headline"] if summ["blocked"] else p.status})
     return out
 
@@ -79,6 +97,7 @@ def dedupe_projects(db: Session = Depends(get_db)):
 class ProjectEdit(BaseModel):
     name: str | None = Field(default=None, min_length=2)
     description: str | None = None
+    package: str | None = Field(default=None, max_length=120)
 
 
 @router.patch("/projects/{pid}")

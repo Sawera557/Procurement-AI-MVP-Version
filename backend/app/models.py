@@ -46,6 +46,8 @@ class Project(Base):
     signature: Mapped[str] = mapped_column(Text, default="")
     # Negotiation boundaries (explicitly approved by the manager)
     negotiation_bounds: Mapped[dict] = mapped_column(JSON, default=dict)
+    package: Mapped[str] = mapped_column(String(120), default="")  # groups the lots of one big purchase
+    score_weights: Mapped[dict] = mapped_column(JSON, default=dict)  # per-purchase priorities; empty = defaults
     # Legal gate (Procurement Act 2023)
     legal_act_status: Mapped[str] = mapped_column(String(20), default="unconfirmed")  # unconfirmed|applies|not_applicable
     legal_act_notes: Mapped[str] = mapped_column(Text, default="")
