@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from fastapi import Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -9,6 +9,7 @@ from .. import audit
 from ..db import get_db
 from ..models import Requirement
 from ..services import approvals as appr
+from ..services import lots as lots_svc
 from ..services import req_normalize
 from ..services import requirements as req_svc, workflow
 from .projects import project_detail
@@ -105,3 +106,37 @@ def confirm_requirements(pid: int, body: ConfirmIn, db: Session = Depends(get_db
     db.commit()
     workflow.submit(workflow.finish_decision, pid, res["send_email_ids"])
     return project_detail(pid, db)
+
+
+class LotIn(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    requirement_ids: list[int] = []
+
+
+class SplitIn(BaseModel):
+    lots: list[LotIn] = Field(min_length=1, max_length=12)
+    shared_ids: list[int] = []
+
+
+@router.get("/projects/{pid}/lots/proposal")
+def lots_proposal(pid: int, db: Session = Depends(get_db)):
+    """Ask the AI how this specification divides into lots. Nothing is created until the manager confirms."""
+    p = get_project(db, pid)
+    prop = lots_svc.propose_lots(db, p)
+    reqs = {r.id: r.text for r in db.scalars(select(Requirement).where(Requirement.project_id == pid))}
+    for lot in prop["lots"]:
+        lot["requirements"] = [reqs.get(i, "") for i in lot["requirement_ids"]]
+    prop["shared"] = [reqs.get(i, "") for i in prop["shared_ids"]]
+    return prop
+
+
+@router.post("/projects/{pid}/lots/split")
+def lots_split(pid: int, body: SplitIn, db: Session = Depends(get_db)):
+    p = get_project(db, pid)
+    owned = {r.id for r in db.scalars(select(Requirement).where(Requirement.project_id == pid))}
+    for lot in body.lots:
+        if any(i not in owned for i in lot.requirement_ids):
+            raise HTTPException(400, "A lot refers to a requirement that is not in this purchase")
+    made = lots_svc.create_lots(db, p, [l.model_dump() for l in body.lots], [i for i in body.shared_ids if i in owned])
+    db.commit()
+    return {"package": p.package, "lots": [{"id": m.id, "name": m.name} for m in made]}

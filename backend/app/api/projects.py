@@ -40,20 +40,30 @@ def create_project(body: ProjectIn, db: Session = Depends(get_db)):
     return project_detail(p.id, db)
 
 
-def _best_quote(db: Session, p: Project) -> dict:
-    """The quote that stands for this lot in a package total: the selected supplier's, else the cheapest comparable quote (GBP)."""
-    from ..services.compliance import merged_response_data, price_gbp
-    best = None  # (gbp, name, is_selected)
-    for v in db.scalars(select(Vendor).where(Vendor.project_id == p.id, Vendor.status != "rejected")):
-        g = price_gbp(merged_response_data(db, v.id))
+def _best_quotes(db: Session, projects: list[Project]) -> dict[int, dict]:
+    """Per lot, the quote that stands for it in a package total: the selected supplier's, else the cheapest (GBP).
+    Two queries for all projects (the home page refreshes every few seconds), not one per supplier."""
+    from ..services.compliance import price_gbp
+    ids = [p.id for p in projects]
+    if not ids:
+        return {}
+    vendors = db.scalars(select(Vendor).where(Vendor.project_id.in_(ids), Vendor.status != "rejected")).all()
+    merged: dict[int, dict] = {}
+    for r in db.scalars(select(VendorResponse).where(VendorResponse.project_id.in_(ids)).order_by(VendorResponse.id)):
+        m = merged.setdefault(r.vendor_id, {})
+        m.update({k: v for k, v in (r.extracted or {}).items() if v not in (None, "", [], {})})  # same rule as compliance.merged_response_data
+    selected = {p.id: p.selected_vendor_id for p in projects}
+    best: dict[int, tuple] = {}  # project -> (gbp, name, is_selected)
+    for v in vendors:
+        g = price_gbp(merged.get(v.id, {}))
         if not g:
             continue
-        if v.id == p.selected_vendor_id:
-            best = (g, v.name, True)
-            break
-        if best is None or g < best[0]:
-            best = (g, v.name, False)
-    return {"best_price_gbp": best[0] if best else None, "best_vendor": best[1] if best else "", "best_is_selected": bool(best and best[2])}
+        cur = best.get(v.project_id)
+        if v.id == selected.get(v.project_id):
+            best[v.project_id] = (g, v.name, True)
+        elif cur is None or (not cur[2] and g < cur[0]):
+            best[v.project_id] = (g, v.name, False)
+    return {pid: {"best_price_gbp": b[0], "best_vendor": b[1], "best_is_selected": b[2]} for pid, b in best.items()}
 
 
 @router.get("/projects")
@@ -62,11 +72,13 @@ def list_projects(include_archived: bool = False, db: Session = Depends(get_db))
     q = select(Project).order_by(Project.id.desc())
     if not include_archived:
         q = q.where(Project.archived.is_(False))
-    for p in db.scalars(q):
+    projects = db.scalars(q).all()
+    bests = _best_quotes(db, projects)
+    for p in projects:
         pend = db.scalars(select(Approval).where(Approval.project_id == p.id, Approval.status == "pending").order_by(Approval.id)).all()
         summ = blockers_svc.summary(blockers_svc.project_blockers(db, p))
-        best = _best_quote(db, p)
-        out.append({**row(p), "pending_approvals": len(pend), "pending_titles": [a.title for a in pend], **best,
+        out.append({**row(p), "pending_approvals": len(pend), "pending_titles": [a.title for a in pend],
+                    **bests.get(p.id, {"best_price_gbp": None, "best_vendor": "", "best_is_selected": False}),
                     "blocked": summ["blocked"], "next_step": summ["headline"] if summ["blocked"] else p.status})
     return out
 

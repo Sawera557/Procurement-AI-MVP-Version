@@ -71,3 +71,65 @@ def test_cost_score_uses_lifetime_cost_when_every_quote_has_running_costs(client
     vs = {v["name"]: v for v in client.get(f"/api/projects/{p['id']}/vendors").json()}
     assert vs["DearUp"]["scores"]["cost"] > vs["CheapUp"]["scores"]["cost"]
     assert "lifetime cost" in vs["CheapUp"]["score_basis"]["cost"].lower()
+
+
+def test_quote_sources_point_at_the_line_each_figure_came_from():
+    from app.services.responses import extract_quote, find_sources
+    text = ("Subject: Quote\nDear GMT,\nTotal price for the full package: GBP 120,000 excluding VAT.\n"
+            "Delivery: 12 weeks from order.\nWarranty: 24 months parts and labour.\n"
+            "[Attachment spec_sheet.pdf]\nPayment 30% upfront\n")
+    src = find_sources(text, {"price": 120000.0, "delivery_days": 84, "warranty_months": 24})
+    assert "120,000" in src["price"]["text"] and "12 weeks" in src["delivery_days"]["text"] and "24 months" in src["warranty_months"]["text"]
+    data, _ = extract_quote(text)
+    assert data.get("price") == 120000 and "sources" in data and "price" in data["sources"]
+
+
+def test_confirming_a_quote_marks_the_edited_source_as_manager_checked(client):
+    p = _project(client, name="Src")
+    v = _vendor(client, p["id"])
+    client.put(f"/api/projects/{p['id']}/vendors/{v['id']}/quote", json={"price": 777, "currency": "GBP"})
+    row = next(x for x in client.get(f"/api/projects/{p['id']}/comparison").json()["vendors"] if x["vendor_id"] == v["id"])
+    assert row["sources"]["price"]["text"] == "Confirmed by the manager"
+
+
+def test_split_spec_into_lots_copies_requirements_unconfirmed(client):
+    p = _project(client, name="Biomethane Centre")
+    ids = []
+    for cat, txt in [("technical", "Upgrading unit shall process 500 Nm3/h biogas"), ("technical", "Methane slip below 0.5%"),
+                     ("technical", "Compressor outlet pressure 16 bar"), ("technical", "Gas metering skid with MID certification"),
+                     ("commercial", "Payment 30/60/10")]:
+        r = client.post(f"/api/projects/{p['id']}/requirements", json={"category": cat, "text": txt, "non_negotiable": cat == "technical"})
+        assert r.status_code == 200, r.text
+    reqs = client.get(f"/api/projects/{p['id']}/requirements").json()
+    byt = {r["text"]: r["id"] for r in reqs}
+    prop = client.get(f"/api/projects/{p['id']}/lots/proposal").json()
+    assert prop["method"] == "none" and prop["lots"] == [] and byt["Payment 30/60/10"] in prop["shared_ids"]  # no AI key in tests: honest empty proposal
+    body = {"lots": [{"name": "Upgrading unit", "requirement_ids": [byt["Upgrading unit shall process 500 Nm3/h biogas"], byt["Methane slip below 0.5%"]]},
+                     {"name": "Compressor station", "requirement_ids": [byt["Compressor outlet pressure 16 bar"]]}],
+            "shared_ids": [byt["Payment 30/60/10"]]}
+    made = client.post(f"/api/projects/{p['id']}/lots/split", json=body).json()
+    assert made["package"] == "Biomethane Centre" and [m["name"] for m in made["lots"]] == ["Upgrading unit", "Compressor station"]
+    lot = client.get(f"/api/projects/{made['lots'][0]['id']}/requirements").json()
+    assert sorted(r["text"] for r in lot) == sorted(["Upgrading unit shall process 500 Nm3/h biogas", "Methane slip below 0.5%", "Payment 30/60/10"])
+    assert all(not r["confirmed"] for r in lot)
+    assert client.post(f"/api/projects/{p['id']}/lots/split", json={"lots": [{"name": "Bad", "requirement_ids": [999999]}]}).status_code == 400
+    assert client.get(f"/api/projects/{p['id']}").json()["package"] == "Biomethane Centre"
+
+
+def test_lot_proposal_validates_and_completes_the_llm_answer(client, monkeypatch):
+    from app import llm
+    from app.db import session_scope
+    from app.models import Project
+    from app.services import lots
+    p = _project(client, name="LLM split")
+    for i in range(1, 6):
+        client.post(f"/api/projects/{p['id']}/requirements", json={"category": "technical", "text": f"Item {i}"})
+    ids = [r["id"] for r in sorted(client.get(f"/api/projects/{p['id']}/requirements").json(), key=lambda r: r["text"])]
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(llm, "complete_json", lambda *a, **k: {"lots": [{"name": "Lot A", "requirement_ids": [ids[0], ids[1], 424242]},
+                                                                      {"name": "Lot B", "requirement_ids": [ids[1], ids[2]]}]})  # unknown id, duplicate id, items 4-5 skipped
+    with session_scope() as db:
+        prop = lots.propose_lots(db, db.get(Project, p["id"]))
+    got = {l["name"]: sorted(l["requirement_ids"]) for l in prop["lots"]}
+    assert 424242 not in got["Lot A"] and ids[1] in got["Lot A"] and ids[1] not in got["Lot B"]
+    assert sorted(sum(got.values(), [])) == sorted(ids)  # every requirement lands in exactly one lot

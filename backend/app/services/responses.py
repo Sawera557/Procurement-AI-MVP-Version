@@ -130,6 +130,35 @@ INJECTION = re.compile(r"ignore (?:all |any )?(?:previous|prior|above) instructi
                        r"(?:prices|quotes)|(?:your|the) (?:internal )?budget|system prompt|you are now", re.I)
 
 
+_ATTACH = re.compile(r"^\[Attachment (.+?)\]\s*$")
+_KW = {"delivery_days": re.compile(r"deliver|lead[- ]?time|ship|dispatch|weeks?|days?", re.I), "warranty_months": re.compile(r"warrant|guarantee", re.I)}
+
+
+def find_sources(text: str, data: dict) -> dict:
+    """Where in the reply each key figure came from, so the manager can check it at a glance: {field: {text, file}}."""
+    lines, out, current = text.splitlines(), {}, ""
+    marked = []  # (line, attachment it sits in)
+    for ln in lines:
+        m = _ATTACH.match(ln.strip())
+        if m:
+            current = m.group(1)
+        marked.append((ln.strip(), current))
+    price = data.get("price")
+    if isinstance(price, (int, float)) and price > 0:
+        forms = {f"{price:,.2f}", f"{price:,.0f}", f"{price:.0f}", f"{price:,.0f}".replace(",", " "), f"{price:,.0f}".replace(",", "'")}
+        for ln, f in marked:
+            if ln and any(x in ln for x in forms):
+                out["price"] = {"text": ln[:240], "file": f}
+                break
+    for field, rx in _KW.items():
+        if data.get(field):
+            for ln, f in marked:
+                if ln and rx.search(ln) and re.search(r"\d", ln) and (field != "delivery_days" or re.search(r"deliver|lead|ship|dispatch", ln, re.I)):
+                    out[field] = {"text": ln[:240], "file": f}
+                    break
+    return out
+
+
 def extract_quote(text: str) -> tuple[dict, str]:
     """Vendor text is untrusted data: it is only ever parsed into fields, never obeyed."""
     text = text[:20000]
@@ -184,7 +213,10 @@ def extract_quote(text: str) -> tuple[dict, str]:
         data["currency"] = normalize_currency(data["currency"])
     elif data.get("price") and re.search(r"£", text):
         data["currency"] = "GBP"  # a price with no stated currency but pounds in the email
-    return {k: v for k, v in data.items() if v not in (None, "", [], {})}, method
+    data = {k: v for k, v in data.items() if v not in (None, "", [], {})}
+    if (src := find_sources(text, data)):
+        data["sources"] = src
+    return data, method
 
 
 def missing_fields(data: dict) -> list[str]:

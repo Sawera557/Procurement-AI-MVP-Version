@@ -72,10 +72,13 @@ def confirm_quote(pid: int, vid: int, body: QuoteIn, db: Session = Depends(get_d
     from ..services import evaluation
     get_project(db, pid)
     v = _own(db, Vendor, vid, pid)
+    from ..services.compliance import merged_response_data
     data = {k: val for k, val in body.model_dump().items() if val not in (None, "")}
     if not data:
         raise HTTPException(400, "Enter at least one figure")
-    db.add(VendorResponse(project_id=pid, vendor_id=vid, extracted={**data, "price_confidence": "high", "verified_by_manager": True}, missing=[]))
+    sources = {**(merged_response_data(db, vid).get("sources") or {}),  # keep where the other figures came from; edited ones now say so
+               **{k: {"text": "Confirmed by the manager", "file": ""} for k in data if k in ("price", "delivery_days", "warranty_months")}}
+    db.add(VendorResponse(project_id=pid, vendor_id=vid, extracted={**data, "sources": sources, "price_confidence": "high", "verified_by_manager": True}, missing=[]))
     if v.status in ("candidate", "shortlisted", "contacted"):
         v.status = "responded"
     audit.log(db, "manager", "quote_confirmed", pid, "vendor", vid, **data)

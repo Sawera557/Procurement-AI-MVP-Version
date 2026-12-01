@@ -111,8 +111,8 @@ const packageBlocks = (projects) => {
   const groups = {};
   projects.forEach((p) => (groups[p.package || ""] = groups[p.package || ""] || []).push(p));
   const names = Object.keys(groups).filter(Boolean).sort();
-  const pkg = (name) => { const lots = groups[name], priced = lots.filter((l) => l.best_price_gbp), total = priced.reduce((a, l) => a + l.best_price_gbp, 0), need = lots.filter((l) => l.pending_approvals).length;
-    return `<div class="card pkg"><div class="row"><h2 style="margin:0">${esc(name)}</h2>${badge(lots.length + " lot" + (lots.length > 1 ? "s" : ""), "gray")}${need ? badge(need + " need you", "warn") : ""}<span class="right"></span><button class="ghost sm" data-a="addLot" data-pkg="${esc(name)}">Add a lot</button></div>
+  const pkg = (name) => { const master = groups[name].find((l) => l.name === name && groups[name].length > 1), lots = groups[name].filter((l) => l !== master), priced = lots.filter((l) => l.best_price_gbp), total = priced.reduce((a, l) => a + l.best_price_gbp, 0), need = lots.filter((l) => l.pending_approvals).length;
+    return `<div class="card pkg"><div class="row"><h2 style="margin:0">${esc(name)}</h2>${badge(lots.length + " lot" + (lots.length > 1 ? "s" : ""), "gray")}${need ? badge(need + " need you", "warn") : ""}${master ? `<a class="small" href="#/p/${master.id}">Full specification</a>` : ""}<span class="right"></span><button class="ghost sm" data-a="addLot" data-pkg="${esc(name)}">Add a lot</button></div>
     <p class="small muted" style="margin:6px 0 10px">${priced.length ? `Package total so far <strong>${gbp(total)}</strong> from ${priced.length} of ${lots.length} lots quoted (selected or cheapest compliant-looking quote per lot).` : "No lot has a quote yet."}</p>
     <div class="plist">${lots.map(pcard).join("")}</div></div>`; };
   const single = groups[""] || [];
@@ -298,6 +298,15 @@ TAB.Documents = async (p) => {
   <td>${d.kind === "technical" ? `<button class="${d.approved_for_sharing ? "ok" : "ghost"} sm" data-a="toggleShare" data-id="${d.id}" data-v="${!d.approved_for_sharing}">${d.approved_for_sharing ? "Approved" : "Not approved"}</button>` : "n/a"}</td></tr>`).join("")}</tbody></table></div></div>`;
 };
 
+const lotsCard = (p, reqs) => {
+  if (reqs.length < 4 || p.package) return p.package ? `<div class="card"><h3 style="margin:0">Part of package “${esc(p.package)}”</h3><p class="small muted" style="margin:6px 0 0">Each lot runs as its own purchase with its own suppliers and quotes. See the package total on the home page.</p></div>` : "";
+  const lp = S.tmp.lots;
+  if (!lp) return `<div class="card"><div class="row"><div><h3 style="margin:0">Is this more than one purchase?</h3><p class="small muted" style="margin:4px 0 0">A big specification (for example a whole biogas upgrading centre) is usually bought as several lots from different suppliers. I can suggest the split; you decide.</p></div><span class="right"></span><button class="ghost" data-a="suggestLots">Suggest lots</button></div></div>`;
+  if (!lp.lots.length) return `<div class="card">${banner(esc(lp.note || "No split suggested."), "info")}</div>`;
+  return `<div class="card"><h3 style="margin-top:0">Suggested lots</h3><p class="small muted">Rename, untick or accept. Each ticked lot becomes its own purchase with its requirements${lp.shared.length ? ` plus ${lp.shared.length} shared commercial requirement(s)` : ""}. Nothing is created until you confirm.</p>
+  ${lp.lots.map((l, i) => `<div class="row" style="margin:8px 0;align-items:flex-start"><input type="checkbox" class="lot-pick" data-i="${i}" checked><div style="flex:1"><input class="lot-name" data-i="${i}" value="${esc(l.name)}"><div class="small muted" style="margin-top:2px">${l.requirement_ids.length} requirement(s): ${esc(l.requirements.slice(0, 3).join("; "))}${l.requirements.length > 3 ? "…" : ""}</div></div></div>`).join("")}
+  <div class="row"><button class="ok" data-a="createLots">Create the lots</button><button class="ghost" data-a="dismissLots">Not now</button></div></div>`;
+};
 const SHARE = [["company_name", "GMT company name"], ["technical_specs", "Technical specifications & requirements"], ["quantities", "Quantities"], ["delivery_location", "Delivery location"], ["timeline", "Timeline / delivery deadline"]];
 TAB.Requirements = async (p) => {
   const reqs = await api(`/projects/${p.id}/requirements`);
@@ -310,6 +319,7 @@ TAB.Requirements = async (p) => {
   <td>${esc(r.text)}${r.source_excerpt ? `<div class="small muted">“${esc(r.source_excerpt)}”</div>` : ""}</td><td>${badge(r.category, "gray")}</td>
   <td class="small">${r.constraint && r.constraint.field ? esc(`${r.constraint.field} ${r.constraint.op} ${JSON.stringify(r.constraint.value)}`) : '<span class="muted">manual review</span>'}</td></tr>`).join("")}</tbody></table>`
     : ''}</div>
+  ${lotsCard(p, reqs)}
   <div class="grid2"><div class="card"><h3>Add a non-negotiable not in the documents</h3>
   <div class="col"><select id="x-cat">${["budget", "delivery", "warranty", "certification", "commercial", "technical", "other"].map((x) => `<option>${x}</option>`).join("")}</select>
   <input id="x-text" placeholder="e.g. Maximum budget USD 200,000 / Delivery within 60 days / ISO 9001">
@@ -394,11 +404,12 @@ TAB.Responses = async (p) => {
   <td class="small">${esc((r.extracted.certifications || []).join(", ") || "n/a")}</td><td>${r.missing.map((m) => badge(m, "warn")).join(" ")}</td><td class="small">${when(r.created_at)}</td></tr>`).join("")}</tbody></table></div>`;
 };
 
+const srcNote = (v, f) => { const s = (v.sources || {})[f]; return s ? `<div class="small muted" style="margin-top:2px">Found in ${s.file ? "<strong>" + esc(s.file) + "</strong>" : "the reply"}: “${esc(s.text)}”</div>` : ""; };
 const quoteForm = (v) => !v ? "" : `<div class="card" style="border-color:var(--brand)"><h3 style="margin-top:0">Check ${esc(v.name)}'s figures</h3>
   <p class="small muted">The AI read these from the supplier's reply. Correct anything that looks wrong; your figures are saved as checked and the ranking updates.</p>
-  <div class="grid2"><div class="col"><label class="small">Total price<input id="q-price" type="number" min="0" value="${v.price ?? ""}"></label><label class="small">Currency<input id="q-cur" value="${esc(v.currency || "")}" placeholder="GBP"></label>
-  <label class="small">Delivery (days)<input id="q-del" type="number" min="1" value="${v.delivery_days ?? ""}"></label></div>
-  <div class="col"><label class="small">Warranty (months)<input id="q-war" type="number" min="1" value="${v.warranty_months ?? ""}"></label><label class="small">Running cost per year (energy, consumables, maintenance)<input id="q-run" type="number" min="0" value="${v.annual_running_cost ?? ""}"></label>
+  <div class="grid2"><div class="col"><label class="small">Total price<input id="q-price" type="number" min="0" value="${v.price ?? ""}">${srcNote(v, "price")}</label><label class="small">Currency<input id="q-cur" value="${esc(v.currency || "")}" placeholder="GBP"></label>
+  <label class="small">Delivery (days)<input id="q-del" type="number" min="1" value="${v.delivery_days ?? ""}">${srcNote(v, "delivery_days")}</label></div>
+  <div class="col"><label class="small">Warranty (months)<input id="q-war" type="number" min="1" value="${v.warranty_months ?? ""}">${srcNote(v, "warranty_months")}</label><label class="small">Running cost per year (energy, consumables, maintenance)<input id="q-run" type="number" min="0" value="${v.annual_running_cost ?? ""}"></label>
   <label class="small">Years to compare over<input id="q-yrs" type="number" min="1" max="50" value="${v.lifetime_years ?? 10}"></label></div></div>
   <div class="row" style="margin-top:10px"><button data-a="saveFigures" data-v="${v.vendor_id}">Save as checked</button><button class="ghost" data-a="checkFigures" data-v="0">Cancel</button></div></div>`;
 const PRIO_HELP = { balanced: "Even mix of fit, price, delivery and reputation", lowest_price: "Price counts most", fastest_delivery: "Delivery time counts most", lowest_risk: "Proven suppliers and technical fit count most" };
@@ -513,6 +524,15 @@ const ACT = {
     const n = (id) => (val(id) === "" ? undefined : Number(val(id)));
     await api(`/projects/${pid()}/vendors/${el.dataset.v}/quote`, "PUT", { price: n("q-price"), currency: val("q-cur").trim().toUpperCase(), delivery_days: n("q-del"), warranty_months: n("q-war"), annual_running_cost: n("q-run"), lifetime_years: n("q-yrs") });
     S.tmp.qv = null; flash("Figures saved and suppliers re-ranked.", "ok");
+  },
+  suggestLots: async () => { flash("Reading the requirements to suggest lots…"); S.tmp.lots = await api(`/projects/${pid()}/lots/proposal`); render(true); },
+  dismissLots: () => { S.tmp.lots = null; render(true); },
+  createLots: async () => {
+    const lp = S.tmp.lots, lots = [];
+    document.querySelectorAll(".lot-pick").forEach((c) => { if (c.checked) { const i = +c.dataset.i, name = (document.querySelector(`.lot-name[data-i="${i}"]`).value || "").trim(); if (name.length >= 2) lots.push({ name, requirement_ids: lp.lots[i].requirement_ids }); } });
+    if (!lots.length) throw new Error("Tick at least one lot (each needs a name).");
+    const r = await api(`/projects/${pid()}/lots/split`, "POST", { lots, shared_ids: lp.shared_ids });
+    S.tmp.lots = null; location.hash = ""; setTimeout(() => flash(`Created ${r.lots.length} lots in “${r.package}”.`, "ok"), 80);
   },
   priority: async (el) => { await api(`/projects/${pid()}/priorities`, "PUT", { preset: el.dataset.k }); flash("Suppliers re-ranked.", "ok"); },
   rescore: async () => { await api(`/projects/${pid()}/vendors/rescore`, "POST"); render(true); },
