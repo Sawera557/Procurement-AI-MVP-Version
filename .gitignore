@@ -7,9 +7,6 @@
 __pycache__/
 .pytest_cache/
 
-# node / next
-node_modules/
-.next/
 
 # runtime data & logs
 backend/data/
@@ -17,3 +14,8 @@ backend/data/
 
 # IDE
 .idea/
+.env.bak
+.env.*
+
+# Vercel local project link
+.vercel/
