@@ -10,6 +10,7 @@ from ..db import get_db
 from ..models import Requirement
 from ..services import approvals as appr
 from ..services import lots as lots_svc
+from ..services import req_defaults
 from ..services import req_normalize
 from ..services import requirements as req_svc, workflow
 from .projects import project_detail
@@ -20,7 +21,11 @@ from .common import get_project, router, row
 @router.get("/projects/{pid}/requirements")
 def list_requirements(pid: int, db: Session = Depends(get_db)):
     get_project(db, pid)
-    return [row(r) for r in db.scalars(select(Requirement).where(Requirement.project_id == pid).order_by(Requirement.id))]
+    out = []
+    for r in db.scalars(select(Requirement).where(Requirement.project_id == pid).order_by(Requirement.id)):
+        s = req_defaults.for_requirement(r)  # what the screen pre-ticks as a pass/fail gate, and why
+        out.append({**row(r), "suggested_non_negotiable": s["suggested"], "suggestion_reason": s["reason"]})
+    return out
 
 
 @router.post("/projects/{pid}/requirements/extract")

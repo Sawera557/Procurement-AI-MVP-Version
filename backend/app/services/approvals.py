@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from .. import audit
 from ..models import Approval, Project, Requirement, Vendor, OutreachEmail
+from . import req_defaults
 from .compliance import infer_constraint
 from .requirements import sanitize_shareable
 
@@ -62,7 +63,7 @@ def apply_requirements_confirmation(db: Session, project: Project, data: dict) -
         db.add(r)
     if "requirements" not in data and not any(r.non_negotiable for r in reqs.values()):
         for r in reqs.values():  # "approve - confirm as shown" (email / chat): what the list marks (MUST) is non-negotiable, so quotes are checked against it
-            r.non_negotiable = bool(r.mandatory)
+            r.non_negotiable = req_defaults.for_requirement(r)["suggested"]
     project.requirements_confirmed = True
     audit.log(db, "manager", "requirements_confirmed", project.id, "project", project.id,
               non_negotiables=[r.text for r in reqs.values() if r.non_negotiable] + [e["text"] for e in data.get("extra", [])],

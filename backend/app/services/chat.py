@@ -13,6 +13,7 @@ from .. import audit, llm
 from ..models import Approval, ChatMessage, Project, Requirement, Vendor
 from . import approvals as appr
 from . import guide as guide_svc
+from . import req_defaults
 from . import workflow
 from .documents import search_chunks
 from .requirements import sanitize_shareable
@@ -61,7 +62,7 @@ def _decide(db: Session, project: Project, approval_id: int, decision: str, by: 
         if ap.type == "requirements_confirmation" and decision == "approved":
             rows = list(db.scalars(select(Requirement).where(Requirement.project_id == project.id)))
             none_marked = not any(r.non_negotiable for r in rows)  # "approve - confirm as shown": what the list marks (MUST) becomes non-negotiable
-            data = data or {"requirements": [{"id": r.id, "non_negotiable": r.non_negotiable or (none_marked and bool(r.mandatory))} for r in rows]}
+            data = data or {"requirements": [{"id": r.id, "non_negotiable": r.non_negotiable or (none_marked and req_defaults.for_requirement(r)["suggested"])} for r in rows]}
         res = appr.decide(db, approval_id, decision, by, data)
     except appr.ApprovalError as exc:
         return f"Could not {decision.rstrip('d')} #{approval_id}: {exc}"

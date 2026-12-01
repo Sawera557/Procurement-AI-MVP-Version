@@ -47,7 +47,7 @@ def guide(db: Session, p: Project) -> dict:
         title, say, tip = "What may suppliers know?", "May I tell suppliers the requirements and timeline?", "Your budget and other quotes always stay private."
         opts = [{"label": "Yes", "say": "yes"}, {"label": "No", "say": "no"}]
     elif key == "confirm_reqs":
-        title, say, tip = "Confirm requirements", "Shall I lock in the requirements I found?", "Must-haves become non-negotiable."
+        title, say, tip = "Confirm requirements", "Shall I lock in the requirements I found?", "Required certificates and hard limits become non-negotiable."
         opts = [{"label": "Confirm", "say": "confirm"}]
     elif key == "vendor_source":
         title, say, tip = "Where do suppliers come from?", "Do you have a supplier list, or should I find suppliers?", "You can also drop a CSV or Excel file."

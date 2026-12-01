@@ -312,14 +312,16 @@ TAB.Documents = async (p) => {
 };
 
 const CAT_LABEL = { technical: "Technical", certification: "Certifications and standards", warranty: "Warranty and guarantees", delivery: "Delivery", budget: "Budget", commercial: "Commercial terms", other: "Other notes" };
-const reqRow = (r, c) => { const tbc = (r.issues || []).some((i) => i.startsWith("To be confirmed")), chk = !!(r.constraint && r.constraint.field);
-  return `<label class="reqrow"><input type="checkbox" class="nn" data-id="${r.id}" ${(r.non_negotiable || (!c && r.mandatory)) ? "checked" : ""} ${c ? "disabled" : ""}><span class="reqtext">${esc(r.text)}${tbc ? " " + badge("GMT to confirm", "warn") : ""}${chk ? " " + badge("auto-checked", "gray") : ""}</span></label>`; };
+const tickedByDefault = (r, c) => r.non_negotiable || (!c && r.suggested_non_negotiable);
+const reqRow = (r, c) => { const tbc = (r.issues || []).some((i) => i.startsWith("To be confirmed")), on = tickedByDefault(r, c);
+  const why = !c && !on && r.mandatory ? `<span class="small muted"> · not ticked: ${esc(r.suggestion_reason)}</span>` : (!c && on && r.suggested_non_negotiable && !r.non_negotiable ? `<span class="small muted" title="${esc(r.suggestion_reason)}"> · ${esc(r.suggestion_reason)}</span>` : "");
+  return `<label class="reqrow"><input type="checkbox" class="nn" data-id="${r.id}" ${on ? "checked" : ""} ${c ? "disabled" : ""}><span class="reqtext">${esc(r.text)}${tbc ? " " + badge("GMT to confirm", "warn") : ""}${why}</span></label>`; };
 const reqsList = (reqs, c) => {
   if (!reqs.length) return "";
   const groups = {}; reqs.forEach((r) => (groups[r.category] = groups[r.category] || []).push(r));
-  const order = Object.keys(CAT_LABEL).filter((k) => groups[k]).concat(Object.keys(groups).filter((k) => !CAT_LABEL[k])), nn = reqs.filter((r) => r.non_negotiable || (!c && r.mandatory)).length,
+  const order = Object.keys(CAT_LABEL).filter((k) => groups[k]).concat(Object.keys(groups).filter((k) => !CAT_LABEL[k])), nn = reqs.filter((r) => tickedByDefault(r, c)).length, must = reqs.filter((r) => r.mandatory).length,
     tbc = reqs.filter((r) => (r.issues || []).some((i) => i.startsWith("To be confirmed"))).length;
-  return `<p class="small muted" style="margin:8px 0 12px">${reqs.length} requirements found. <strong>${nn}</strong> are ticked as non-negotiable because the document says "must" or "shall". A supplier that misses one is marked as failing, so untick anything that is really a preference.${tbc ? ` <strong>${tbc}</strong> still have a value marked to be confirmed: fill those in before you contact suppliers.` : ""}</p>
+  return `<p class="small muted" style="margin:8px 0 12px">${reqs.length} requirements found; the document says "must" or "shall" for ${must}. I ticked <strong>${nn}</strong> as non-negotiable: required certificates and hard limits a quotation can be checked against. A supplier that misses a ticked one is marked as failing. The rest are left for you to tick or leave as things to negotiate.${tbc ? ` <strong>${tbc}</strong> still have a value marked to be confirmed: fill those in before you contact suppliers.` : ""}</p>
   ${order.map((k, i) => `<details class="reqgroup" ${i === 0 ? "open" : ""}><summary><strong>${CAT_LABEL[k] || esc(k)}</strong> <span class="muted small">${groups[k].length}</span></summary>${groups[k].map((r) => reqRow(r, c)).join("")}</details>`).join("")}`;
 };
 const lotsCard = (p, reqs) => {
