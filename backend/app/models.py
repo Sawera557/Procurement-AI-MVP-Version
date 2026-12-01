@@ -46,6 +46,7 @@ class Project(Base):
     signature: Mapped[str] = mapped_column(Text, default="")
     # Negotiation boundaries (explicitly approved by the manager)
     negotiation_bounds: Mapped[dict] = mapped_column(JSON, default=dict)
+    rfq_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # when quotations are due
     package: Mapped[str] = mapped_column(String(120), default="")  # groups the lots of one big purchase
     score_weights: Mapped[dict] = mapped_column(JSON, default=dict)  # per-purchase priorities; empty = defaults
     # Legal gate (Procurement Act 2023)

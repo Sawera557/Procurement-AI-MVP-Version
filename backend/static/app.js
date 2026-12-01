@@ -101,9 +101,16 @@ async function render(force) {
 }
 setInterval(() => render(false), 5000);
 
+const todayCard = (rows) => {
+  const hot = rows.filter((r) => r.urgency <= 3).slice(0, 6);
+  if (!hot.length) return rows.length ? `<div class="card"><h3 style="margin:0">Today</h3><p class="small muted" style="margin:6px 0 0">Nothing needs you right now. I am watching the replies.</p></div>` : "";
+  const why = (r) => [r.pending_approvals ? badge(`${r.pending_approvals} to approve`, "warn") : "", r.overdue ? badge(`deadline passed ${-r.days_left} day(s) ago`, "bad") : r.days_left != null && r.days_left <= 3 ? badge(r.days_left === 0 ? "due today" : `due in ${r.days_left} day(s)`, "warn") : "",
+    r.chasers_due ? badge(`${r.chasers_due} supplier(s) gone quiet`, "gray") : ""].join(" ");
+  return `<div class="card"><h3 style="margin:0 0 8px">Today: ${hot.length} thing${hot.length > 1 ? "s" : ""} need${hot.length > 1 ? "" : "s"} you</h3>${hot.map((r) => `<div class="row" style="padding:8px 0;border-top:1px solid var(--line)"><div style="flex:1"><a href="#/p/${r.id}"><strong>${esc(r.name)}</strong></a> <span class="small muted">${esc(r.stage_label)}</span><div style="margin-top:3px">${why(r)}</div>${r.pending_titles.length ? `<div class="small muted">${esc(r.pending_titles[0])}</div>` : ""}</div>${r.chasers_due ? `<button class="ghost sm" data-a="chase" data-id="${r.id}">Draft chasers</button>` : ""}<a class="small" href="#/p/${r.id}">Open</a></div>`).join("")}</div>`;
+};
 const pcard = (p) => { const i = Math.max(0, STEPS.findIndex((s) => s.stage === p.stage)); return `<div class="pcard"><a class="plink" href="#/p/${p.id}">
     <div class="row"><strong>${esc(p.name)}</strong> ${badge("GMT-P" + p.id, "")}${p.pending_approvals ? badge("needs you", "warn") : p.stage === "closed" ? badge("completed", "ok") : ""}</div>
-    <div class="small muted">${esc(p.status)}</div><div class="bar" style="margin-top:8px"><div style="width:${Math.round(((i + 1) / STEPS.length) * 100)}%"></div></div>
+    <div class="small muted">${esc(p.status)}${p.rfq_deadline ? ` · quotes due ${esc(String(p.rfq_deadline).slice(0, 10))}` : ""}</div><div class="bar" style="margin-top:8px"><div style="width:${Math.round(((i + 1) / STEPS.length) * 100)}%"></div></div>
     <div class="small muted" style="margin-top:4px">Step ${i + 1} of ${STEPS.length}: ${esc(STEPS[i].label)}</div></a>
     ${projActions(p)}</div>`; };
 const gbp = (n) => "£" + Math.round(n).toLocaleString();
@@ -120,7 +127,7 @@ const packageBlocks = (projects) => {
 };
 
 async function homePage() {
-  const [projects, health, approved] = await Promise.all([api("/projects"), api("/health"), api("/approved-suppliers")]);
+  const [projects, health, approved, pipe] = await Promise.all([api("/projects"), api("/health"), api("/approved-suppliers"), api("/pipeline")]);
   const ents = Object.entries(health.integrations), live = ents.filter(([, v]) => v).length;
   const integ = ents.map(([k, v]) => badge(`${k.replace("_", " ")}: ${v ? "live" : "off"}`, v ? "ok" : "gray")).join(" ");
   return `<div class="home">
@@ -131,6 +138,7 @@ async function homePage() {
     <p class="muted small" style="text-align:center;margin:10px 0 6px">or just name it</p>
     <div class="row"><input id="np-name" style="flex:1" placeholder="Name your purchase, e.g. Biomethane compressor package"><input id="np-pkg" style="width:230px" placeholder="Package (optional)" title="Group several lots of one big purchase"><button class="lg" data-a="createProject">Get started</button></div>
 </div>
+  ${todayCard(pipe)}
   ${projects.length ? packageBlocks(projects) : ""}
   <details class="foot"><summary>Connections (${live} of ${ents.length} live)</summary><div class="pill-row" style="margin-top:8px">${integ}</div>
   <button class="ghost sm" data-a="tokens">Access tokens</button></details>
@@ -141,7 +149,7 @@ async function homePage() {
   <div class="pill-row" style="margin-top:8px">${approved.map((a) => `<span class="badge ok">${esc(a.name)} <span style="cursor:pointer" data-a="approvedDel" data-id="${a.id}" title="Remove">×</span></span>`).join(" ") || '<span class="small muted">No approved suppliers yet.</span>'}</div></details></div>`;
 }
 
-const projActions = (p) => `<div class="pactions"><button class="ghost sm" data-a="editProject" data-id="${p.id}" data-name="${esc(p.name)}">Edit</button><button class="ghost sm" data-a="setPackage" data-id="${p.id}" data-pkg="${esc(p.package || "")}">Package</button>${p.stage === "closed" ? "" : `<button class="ghost sm ok-t" data-a="completeProject" data-id="${p.id}">Completed</button>`}<button class="ghost sm del" data-a="deleteProject" data-id="${p.id}" data-name="${esc(p.name)}">Delete</button></div>`;
+const projActions = (p) => `<div class="pactions"><button class="ghost sm" data-a="editProject" data-id="${p.id}" data-name="${esc(p.name)}">Edit</button><button class="ghost sm" data-a="setDeadline" data-id="${p.id}" data-d="${p.rfq_deadline ? String(p.rfq_deadline).slice(0, 10) : ""}">Deadline</button><button class="ghost sm" data-a="setPackage" data-id="${p.id}" data-pkg="${esc(p.package || "")}">Package</button>${p.stage === "closed" ? "" : `<button class="ghost sm ok-t" data-a="completeProject" data-id="${p.id}">Completed</button>`}<button class="ghost sm del" data-a="deleteProject" data-id="${p.id}" data-name="${esc(p.name)}">Delete</button></div>`;
 const micTop = () => `<button class="mic-top ${V.on ? "on" : ""}" data-a="voice" title="${V.supported ? "Talk to your Procurement Partner" : "Voice needs Chrome or Edge"}"><span class="mi">🎙</span><span>${V.on ? (V.speaking ? "Speaking" : V.busy ? "Thinking" : V.listening ? "Listening" : "Voice on") : "Talk"}</span></button>`;
 
 function humanize(a) {
@@ -544,6 +552,8 @@ const ACT = {
   },
   approvedAdd: async () => { if (val("ap-name").trim().length < 2) throw new Error("Enter the company name."); await api("/approved-suppliers", "POST", { name: val("ap-name").trim(), website: val("ap-web").trim() }); render(true); },
   approvedDel: async (el) => { await api(`/approved-suppliers/${el.dataset.id}`, "DELETE"); render(true); },
+  setDeadline: guard(async (el) => { const d = prompt("When do you need the quotations by? (YYYY-MM-DD, empty to clear)", el.dataset.d || ""); if (d === null) return; await api(`/projects/${el.dataset.id}`, "PATCH", { rfq_deadline: d.trim() }); render(true); }),
+  chase: async (el) => { const r = await api(`/projects/${el.dataset.id}/chase`, "POST"); flash(r.drafted ? `Drafted ${r.drafted} chaser(s). Open the purchase to review and approve them.` : "Nothing to chase right now.", r.drafted ? "ok" : "info"); },
   priority: async (el) => { await api(`/projects/${pid()}/priorities`, "PUT", { preset: el.dataset.k }); flash("Suppliers re-ranked.", "ok"); },
   rescore: async () => { await api(`/projects/${pid()}/vendors/rescore`, "POST"); render(true); },
   gmail: async () => { const r = await api(`/projects/${pid()}/outreach/connect-gmail`, "POST", { address: val("gmail"), api_key: val("gmail-key") }); flash(r.simulated ? "Connected in SIMULATED mode (no client Maton key saved, nothing will really be sent)." : "Connected: " + r.address, "ok"); render(true); },

@@ -93,6 +93,8 @@ class Settings(BaseSettings):
     send_delay_min: float = 2.0
     send_delay_max: float = 3.0
 
+    chase_after_days: int = 5  # a supplier that has not replied this long after our last email is due a chaser draft
+
     # Scheduler
     enable_scheduler: bool = True
     response_worker_minutes: int = 5

@@ -3,7 +3,7 @@ import logging
 from apscheduler.schedulers.background import BackgroundScheduler
 
 from ..config import get_settings
-from ..services import inbox
+from ..services import chasers, inbox
 from .graphs import run_worker
 
 log = logging.getLogger(__name__)
@@ -23,6 +23,7 @@ def start() -> BackgroundScheduler | None:
                    id="evaluation_negotiation", **opts)
     _sched.add_job(lambda: (inbox.poll_inbox(), inbox.notify_pending_approvals()), "interval",
                    minutes=s.agentmail_poll_minutes, id="agentmail", **opts)
+    _sched.add_job(chasers.run_all, "interval", hours=6, id="chasers", **opts)  # drafts only; sending still needs approval
     _sched.start()
     log.info("scheduler started")
     return _sched

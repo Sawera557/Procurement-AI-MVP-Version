@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import date, datetime, time, timezone
+
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
@@ -110,12 +112,20 @@ class ProjectEdit(BaseModel):
     name: str | None = Field(default=None, min_length=2)
     description: str | None = None
     package: str | None = Field(default=None, max_length=120)
+    rfq_deadline: str | None = None  # YYYY-MM-DD; empty string clears it
 
 
 @router.patch("/projects/{pid}")
 def edit_project(pid: int, body: ProjectEdit, db: Session = Depends(get_db)):
     p = get_project(db, pid)
     changed = body.model_dump(exclude_none=True)
+    if "rfq_deadline" in changed:
+        raw = changed.pop("rfq_deadline").strip()
+        try:
+            p.rfq_deadline = datetime.combine(date.fromisoformat(raw), time(23, 59), tzinfo=timezone.utc) if raw else None
+        except ValueError:
+            raise HTTPException(400, "Use a date like 2026-12-31")
+        audit.log(db, "manager", "deadline_set", pid, "project", pid, deadline=raw or None)
     for k, v in changed.items():
         setattr(p, k, v.strip())
     audit.log(db, "manager", "project_edited", pid, "project", pid, **changed)
