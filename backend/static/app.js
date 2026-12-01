@@ -427,6 +427,11 @@ TAB.Responses = async (p) => {
 };
 
 const srcNote = (v, f) => { const s = (v.sources || {})[f]; return s ? `<div class="small muted" style="margin-top:2px">Found in ${s.file ? "<strong>" + esc(s.file) + "</strong>" : "the reply"}: “${esc(s.text)}”</div>` : ""; };
+const GSTATE = { pass: ["confirmed", "ok"], fail: ["does not meet", "bad"], unknown: ["open", "gray"] };
+const gatesCard = (g) => `<div class="card" style="border-color:var(--brand)"><div class="row"><h3 style="margin:0">${esc(g.vendor)}: requirements checklist</h3><span class="right"></span><button class="ghost sm" data-a="closeGates">Close</button></div>
+  <p class="small muted" style="margin:6px 0 10px">${g.summary.pass} of ${g.summary.total} confirmed. Suppliers answer by email ("Q41: Yes"); you can also confirm or reject any line yourself, for example after a call or from their data sheet.</p>
+  ${g.gates.map((r) => `<div class="row" style="padding:7px 0;border-top:1px solid var(--line);align-items:flex-start"><div style="flex:1">${esc(r.text)}${r.source === "manager" ? `<div class="small muted">You marked this ${r.answer === "yes" ? "confirmed" : "not met"}${r.value ? ": " + esc(r.value) : ""}</div>` : r.evidence ? `<div class="small muted">Supplier: “${esc(r.value || r.evidence)}”</div>` : ""}</div>${badge(...GSTATE[r.result])}
+  <button class="${r.answer === "yes" ? "ok" : "ghost"} sm" data-a="gateSet" data-id="${r.id}" data-v="yes">Confirmed</button><button class="${r.answer === "no" ? "danger" : "ghost"} sm" data-a="gateSet" data-id="${r.id}" data-v="no">Does not meet</button>${r.answer ? `<button class="ghost sm" data-a="gateSet" data-id="${r.id}" data-v="clear">Clear</button>` : ""}</div>`).join("")}</div>`;
 const quoteForm = (v) => !v ? "" : `<div class="card" style="border-color:var(--brand)"><h3 style="margin-top:0">Check ${esc(v.name)}'s figures</h3>
   <p class="small muted">The AI read these from the supplier's reply. Correct anything that looks wrong; your figures are saved as checked and the ranking updates.</p>
   <div class="grid2"><div class="col"><label class="small">Total price<input id="q-price" type="number" min="0" value="${v.price ?? ""}">${srcNote(v, "price")}</label><label class="small">Currency<input id="q-cur" value="${esc(v.currency || "")}" placeholder="GBP"></label>
@@ -439,6 +444,7 @@ const riskList = (a) => {
   const li = (arr) => `<ul class="tight small">${arr.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
   return (rest.length ? li(rest) : "") + (open.length ? `<details class="small"><summary><strong>${open.length}</strong> requirement${open.length > 1 ? "s" : ""} not yet confirmed</summary>${li(open.map((x) => x.slice(19)))}</details>` : "") || "-";
 };
+const gateBadge = (g) => { const t = g ? g.pass + g.fail + g.unknown : 0; return !t ? '<span class="muted">no gates set</span>' : `<strong>${g.pass} of ${t}</strong> confirmed${g.fail ? " " + badge(g.fail + " not met", "bad") : ""}${g.unknown ? `<div class="small muted">${g.unknown} still open</div>` : ""}<button class="ghost sm" data-a="openGates" data-v="${S.curVendorId || ""}">Checklist</button>`; };
 const DD = { ok: ["checks passed", "ok"], review: ["needs a look", "warn"], blocked: ["blocked", "bad"] };
 const ddBadge = (d) => (d && d.status ? badge("Due diligence: " + DD[d.status][0], DD[d.status][1]) : "");
 const ddChecks = (d) => (!d || !d.checks ? "" : `<ul class="tight small">${d.checks.map((c) => `<li>${badge(c.result === "pass" ? "pass" : c.result === "fail" ? "fail" : c.result === "warn" ? "check" : "unknown", { pass: "ok", fail: "bad", warn: "warn" }[c.result] || "gray")} <strong>${esc(c.label)}:</strong> ${esc(c.detail)}</li>`).join("")}</ul>`);
@@ -454,13 +460,15 @@ TAB.Compare = async (p) => {
     ["Lifetime cost", (v) => (v.lifetime_cost ? `<strong>${money(v.lifetime_cost, v.currency)}</strong><div class="small muted">over ${v.lifetime_years} years</div>` : '<span class="muted">add running cost</span>')],
     ["Figures", (v) => `<button class="ghost sm" data-a="checkFigures" data-v="${v.vendor_id}">Check / edit</button>`], ["Delivery", (v) => (v.delivery_days ? v.delivery_days + " days" : "n/a")],
     ["Warranty", (v) => (v.warranty_months ? v.warranty_months + " months" : "n/a")], ["Certifications", (v) => esc((v.certifications || []).join(", ") || "n/a")], ["Payment terms", (v) => esc(v.payment_terms || "n/a")],
-    ["Due diligence", (v) => ddBadge(v.diligence) + ddChecks(v.diligence)], ["Non-negotiables", (v) => badge(v.compliant ? "all met / no failure" : "FAILS", v.compliant ? "ok" : "bad")], ["Previous GMT vendor", (v) => (v.previous_relationship ? "Yes" : "No")],
+    ["Requirements confirmed", (v) => gateBadge(v.gates).replace('data-v=""', `data-v="${v.vendor_id}"`)], ["Due diligence", (v) => ddBadge(v.diligence) + ddChecks(v.diligence)], ["Non-negotiables", (v) => badge(v.compliant ? "all met / no failure" : "FAILS", v.compliant ? "ok" : "bad")], ["Previous GMT vendor", (v) => (v.previous_relationship ? "Yes" : "No")],
     ["Pros", (v) => li(v.pros)], ["Cons", (v) => li(v.cons)], ["Risks / open items", (v) => riskList(v.risks)]];
   return `${prios}<div class="card"><h2>AI recommendation</h2><p>${esc(c.recommendation.summary)}</p>
   <button class="ghost" data-a="researchRep">Research public reputation of the shortlist</button>
   <button class="ghost" data-a="exportXlsx">Download vendor ranking (Excel)</button>
   <button class="ghost" data-a="decisionPack">Open decision pack (print / PDF)</button>
+  <button class="ghost" data-a="askGates">Ask suppliers to confirm requirements</button>
   ${p.stage === "monitoring" ? '<button data-a="prepSel">Start vendor selection</button>' : ""}${p.stage === "selection" && !p.selected_vendor_id ? '<button class="ghost" data-a="resumeMon">Not ready, keep collecting offers</button>' : ""}</div>
+  ${S.tmp.gates ? gatesCard(S.tmp.gates) : ""}
   ${S.tmp.qv ? quoteForm(vs.find((x) => x.vendor_id === S.tmp.qv)) : ""}
   ${vs.length ? `<div class="card" style="overflow-x:auto"><h2>Side-by-side comparison</h2>${c.non_negotiables.length ? `` : ""}
   <table class="cmp"><thead><tr><th></th>${vs.map((v) => `<th>${esc(v.name)}${v.vendor_id === c.recommendation.vendor_id ? " " + badge("AI top pick", "ok") : ""}${v.vendor_id === p.selected_vendor_id ? " " + badge("selected", "ok") : ""}</th>`).join("")}</tr></thead><tbody>
@@ -549,6 +557,10 @@ const ACT = {
     if (!r.ok) throw new Error("Could not build the decision pack.");
     window.open(URL.createObjectURL(new Blob([await r.text()], { type: "text/html" })), "_blank");
   },
+  openGates: async (el) => { const id = +el.dataset.v; S.tmp.gates = { ...(await api(`/projects/${pid()}/vendors/${id}/gates`)), vendorId: id }; render(true); },
+  closeGates: () => { S.tmp.gates = null; render(true); },
+  gateSet: async (el) => { const g = S.tmp.gates; S.tmp.gates = { ...(await api(`/projects/${pid()}/vendors/${g.vendorId}/gates`, "PUT", { answers: { [el.dataset.id]: { answer: el.dataset.v } } })), vendorId: g.vendorId }; render(true); },
+  askGates: async () => { const r = await api(`/projects/${pid()}/questionnaire`, "POST"); flash(r.drafted ? `Drafted a compliance questionnaire for ${r.drafted} supplier(s). Open Review & approve to send it.` : "Every supplier that has replied has already answered, or none has replied yet.", r.drafted ? "ok" : "info"); },
   checkFigures: (el) => { S.tmp.qv = +el.dataset.v || null; render(true); },
   saveFigures: async (el) => {
     const n = (id) => (val(id) === "" ? undefined : Number(val(id)));

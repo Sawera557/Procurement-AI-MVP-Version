@@ -86,14 +86,48 @@ def check_constraint(constraint: dict, data: dict) -> str:
     return "unknown"
 
 
+_NUMBER = re.compile(r"-?\d[\d,]*(?:\.\d+)?")
+
+
+def numeric_ok(constraint: dict | None, value: str) -> bool | None:
+    """True/False when a stated number can be checked against a min/max constraint, None when it cannot."""
+    if not constraint or constraint.get("op") not in ("min", "max"):
+        return None
+    m = _NUMBER.search((value or "").replace(" ", ""))
+    try:
+        got, want = float(m.group(0).replace(",", "")), float(constraint.get("value"))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return got >= want if constraint["op"] == "min" else got <= want
+
+
+def result_for(answer: dict, constraint: dict | None) -> str:
+    """pass | fail for one recorded answer (a value that breaks a numeric limit fails even if the supplier wrote it as an answer)."""
+    kind = answer.get("answer")
+    if kind == "no":
+        return "fail"
+    if kind == "value":
+        ok = numeric_ok(constraint, answer.get("value", ""))
+        return "fail" if ok is False else "pass"
+    return "pass" if kind == "yes" else "unknown"
+
+
 def merged_response_data(db: Session, vendor_id: int) -> dict:
-    """Latest non-empty value per field across the vendor's extracted responses."""
+    """Latest non-empty value per field across the vendor's extracted responses. Gate answers merge gate by gate (a later answer for the
+    same gate wins; 'clear' removes it) so the manager's correction of one gate never wipes the supplier's answers to the others."""
     rows = db.scalars(select(VendorResponse).where(VendorResponse.vendor_id == vendor_id)
                       .order_by(VendorResponse.id)).all()
     merged: dict = {}
     for r in rows:
         for k, v in (r.extracted or {}).items():
-            if v not in (None, "", [], {}):
+            if k == "gate_answers":
+                ga = merged.setdefault("gate_answers", {})
+                for rid, a in (v or {}).items():
+                    if (a or {}).get("answer") == "clear":
+                        ga.pop(str(rid), None)
+                    elif a:
+                        ga[str(rid)] = a
+            elif v not in (None, "", [], {}):
                 merged[k] = v
     return merged
 
@@ -104,7 +138,11 @@ def evaluate_vendor_compliance(db: Session, vendor: Vendor) -> dict:
                                                 Requirement.non_negotiable.is_(True))).all()
     results = {}
     for r in reqs:
-        results[str(r.id)] = {"text": r.text, "category": r.category, "result": check_constraint(r.constraint, data)}
+        result = check_constraint(r.constraint, data)
+        answer = (data.get("gate_answers") or {}).get(str(r.id))  # the supplier's (or the manager's) explicit answer to the questionnaire wins
+        if answer:
+            result = result_for(answer, r.constraint)
+        results[str(r.id)] = {"text": r.text, "category": r.category, "result": result}
     vendor.compliance = results
     return results
 

@@ -31,6 +31,14 @@ def risks_html(risks: list) -> str:
     return out or "-"
 
 
+def gates_cell(g: dict) -> str:
+    total = sum(g.values())
+    if not total:
+        return "no gates set"
+    bad = f' <span class="bad">{g.get("fail", 0)} not met</span>' if g.get("fail") else ""
+    return f'{g.get("pass", 0)} of {total} confirmed{bad}' + (f", {g.get('unknown', 0)} open" if g.get("unknown") else "")
+
+
 def ddcell(d: dict) -> str:
     """Due-diligence result for the pack: the verdict, then every check that did not pass, with its reason."""
     if not d.get("status"):
@@ -63,6 +71,7 @@ def build_pack(db: Session, project: Project) -> str:
              line("Certifications", lambda v: e(", ".join(map(str, v["certifications"])) or "n/a")) +
              line("Payment terms", lambda v: e(str(v["payment_terms"] or "n/a"))) +
              line("Due diligence", lambda v: ddcell(v.get("diligence") or {})) +
+             line("Requirements confirmed", lambda v: gates_cell(v.get("gates") or {})) +
              line("Non-negotiables", lambda v: '<span class="ok">All met</span>' if v["compliant"] else '<span class="bad">Fails</span>') +
              line("Pros", lambda v: li(v["pros"])) + line("Cons", lambda v: li(v["cons"])) + line("Risks / open items", lambda v: risks_html(v["risks"])) +
              "</tbody></table>") if vendors else '<p class="muted">No supplier has quoted yet.</p>'

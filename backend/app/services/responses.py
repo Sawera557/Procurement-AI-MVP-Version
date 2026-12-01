@@ -12,6 +12,7 @@ from ..integrations import maton
 from ..models import Approval, EmailMessage, OutreachEmail, Project, Vendor, VendorResponse
 from .compliance import CERT_PATTERN, DURATION, MONEY, _to_days, _to_months, classify_duration
 from . import maton_keys
+from . import gates
 from .documents import parse_bytes, store_document
 from .requirements import nuextract
 
@@ -270,6 +271,9 @@ def process_inbound(db: Session, project: Project) -> dict:
             continue
         vendor = db.get(Vendor, msg.vendor_id)
         data, method = extract_quote(f"Subject: {msg.subject}\n{msg.body}")
+        answers = gates.read_reply(db, project, msg.body)  # replies to the compliance questionnaire ("Q41: Yes")
+        if answers:
+            data["gate_answers"] = answers
         missing = missing_fields({**_merged(db, vendor.id), **data})
         db.add(VendorResponse(project_id=project.id, vendor_id=vendor.id, message_id=msg.message_id, extracted=data,
                               missing=missing))

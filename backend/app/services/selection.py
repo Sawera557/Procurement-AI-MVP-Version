@@ -47,7 +47,8 @@ def build_comparison(db: Session, project: Project) -> dict:
                      "validity": d.get("validity"), "compliant": not fails,
                      "annual_running_cost": d.get("annual_running_cost"), "lifetime_years": d.get("lifetime_years") or LIFETIME_YEARS,
                      "lifetime_cost": (d["price"] + (d.get("lifetime_years") or LIFETIME_YEARS) * d["annual_running_cost"]) if d.get("price") and d.get("annual_running_cost") else None,
-                     "verified": bool(d.get("verified_by_manager")), "diligence": v.diligence or {}, "sources": d.get("sources") or {}, "pros": pros, "cons": cons, "risks": risks,
+                     "verified": bool(d.get("verified_by_manager")), "diligence": v.diligence or {},
+                     "gates": {r: sum(1 for c in (v.compliance or {}).values() if c["result"] == r) for r in ("pass", "fail", "unknown")}, "sources": d.get("sources") or {}, "pros": pros, "cons": cons, "risks": risks,
                      "previous_relationship": v.previous_gmt_relationship})
     eligible = [r for r in rows if r["compliant"] and r["price"]]
     top = max(eligible, key=lambda r: r["total_score"], default=None)

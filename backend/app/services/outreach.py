@@ -21,6 +21,7 @@ Dear {{contact_name}},
 {{company}} is sourcing {{project_name}} and we would like to invite {{vendor_name}} to submit a quotation.
 
 {{shared_info}}
+{{questionnaire}}
 Please include in your response:
 - Unit and total price (with currency) and validity period
 - Delivery lead time
@@ -109,6 +110,14 @@ def _shared_info(db: Session, project: Project) -> str:
     return "Summary of requirements:\n" + "\n".join(lines[:40]) + "\n"
 
 
+def _questionnaire(db: Session, project: Project) -> str:
+    """The compliance questions go out with the RFQ only when the manager allowed technical details to be shared."""
+    from . import gates
+    if not (project.shareable or {}).get("technical_specs"):
+        return ""
+    return gates.questionnaire_text(gates.gate_requirements(db, project))
+
+
 def render(db: Session, project: Project, vendor: Vendor, doc_ids: list[int]) -> tuple[str, str]:
     tpl = project.email_template or DEFAULT_TEMPLATE
     subject = f"Request for Quotation - {project.name}"
@@ -120,7 +129,10 @@ def render(db: Session, project: Project, vendor: Vendor, doc_ids: list[int]) ->
     docs = db.scalars(select(Document).where(Document.id.in_(doc_ids))).all() if doc_ids else []
     links = ("Technical documents (restricted, shared only with your address):\n" +
              "\n".join(f"- {d.filename}: [secure link added when sent]" for d in docs) + "\n") if docs else ""
-    vals = {"vendor_name": vendor.name, "contact_name": contact, "project_name": project.name,
+    q = _questionnaire(db, project)
+    if q and "{{questionnaire}}" not in tpl:  # a template written before the questionnaire existed: put it above the signature
+        tpl = tpl.replace("{{signature}}", "{{questionnaire}}\n{{signature}}") if "{{signature}}" in tpl else tpl + "\n{{questionnaire}}\n"
+    vals = {"questionnaire": q, "vendor_name": vendor.name, "contact_name": contact, "project_name": project.name,
             "company": get_settings().company_name, "shared_info": _shared_info(db, project),
             "doc_links": links, "signature": project.signature}
     body = tpl
