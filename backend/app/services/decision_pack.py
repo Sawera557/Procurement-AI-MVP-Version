@@ -22,6 +22,15 @@ def _money(n, cur):
     return "n/a" if n is None else f"{cur or ''} {float(n):,.0f}".strip()
 
 
+def ddcell(d: dict) -> str:
+    """Due-diligence result for the pack: the verdict, then every check that did not pass, with its reason."""
+    if not d.get("status"):
+        return "not screened"
+    verdict = {"ok": '<span class="ok">Checks passed</span>', "review": "Needs a look", "blocked": '<span class="bad">Blocked</span>'}[d["status"]]
+    notes = [f"{e(c['label'])}: {e(c['detail'])}" for c in d.get("checks", []) if c["result"] in ("fail", "warn")]
+    return verdict + ("<ul>" + "".join(f"<li>{n}</li>" for n in notes) + "</ul>" if notes else "")
+
+
 def build_pack(db: Session, project: Project) -> str:
     comp = selection.build_comparison(db, project)
     vendors = comp["vendors"]
@@ -44,6 +53,7 @@ def build_pack(db: Session, project: Project) -> str:
              line("Warranty", lambda v: f"{v['warranty_months']} months" if v["warranty_months"] else "n/a") +
              line("Certifications", lambda v: e(", ".join(map(str, v["certifications"])) or "n/a")) +
              line("Payment terms", lambda v: e(str(v["payment_terms"] or "n/a"))) +
+             line("Due diligence", lambda v: ddcell(v.get("diligence") or {})) +
              line("Non-negotiables", lambda v: '<span class="ok">All met</span>' if v["compliant"] else '<span class="bad">Fails</span>') +
              line("Pros", lambda v: li(v["pros"])) + line("Cons", lambda v: li(v["cons"])) + line("Risks / open items", lambda v: li(v["risks"])) +
              "</tbody></table>") if vendors else '<p class="muted">No supplier has quoted yet.</p>'

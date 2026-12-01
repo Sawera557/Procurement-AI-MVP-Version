@@ -62,6 +62,28 @@ def test_packages_group_lots_and_total_best_quote(client):
     assert c["package"] == ""
 
 
+def test_requirements_drop_exact_duplicates_and_flag_tbc_values():
+    from app.services.requirements import TBC, drop_exact_duplicates
+    rows = [{"text": "The plant converts feedstock at [TBC] Nm3/h."}, {"text": "the plant converts  feedstock at [TBC] Nm3/h"}, {"text": "Availability >= 95%"}]
+    assert [r["text"] for r in drop_exact_duplicates(rows)] == ["The plant converts feedstock at [TBC] Nm3/h.", "Availability >= 95%"]
+    assert TBC.search("Output [TBC] Nm3/h") and TBC.search("capacity TBD") and not TBC.search("Availability >= 95%")
+
+
+def test_guide_says_it_is_working_while_a_spec_is_being_read(client):
+    p = _project(client, name="Reading")
+    assert client.get(f"/api/projects/{p['id']}/guide").json()["working"] is False  # no document yet: the drop box is shown
+    import io
+    client.post(f"/api/projects/{p['id']}/documents", files={"file": ("spec.txt", io.BytesIO(b"Pump shall deliver 50 m3/h"), "text/plain")}, data={"kind": "technical"})
+    g = client.get(f"/api/projects/{p['id']}/guide").json()
+    if g["key"] == "" and g["stage"] == "requirements":
+        assert g["working"] is True and "2 minutes" in g["tip"]
+
+
+def test_dashboard_files_are_not_cached(client):
+    assert client.get("/style.css").headers["cache-control"] == "no-cache"
+    assert "cache-control" not in {k.lower() for k in client.get("/api/health").headers} or client.get("/api/health").headers["cache-control"] != "no-cache"
+
+
 def test_cost_score_uses_lifetime_cost_when_every_quote_has_running_costs(client):
     p = _project(client, name="Lifetime")
     cheap, dear = _vendor(client, p["id"], "CheapUp", "a@cheap.test"), _vendor(client, p["id"], "DearUp", "b@dear.test")

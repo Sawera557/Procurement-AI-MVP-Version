@@ -39,6 +39,7 @@ def guide(db: Session, p: Project) -> dict:
     pend = {a.type: a for a in _pending(db, p)}
     opts: list[dict] = []
     title = say = tip = ""
+    working = False  # true while the AI is busy reading documents (the page shows progress, not a drop box)
     if key == "nda":
         title, say, tip = "Is an NDA needed?", "Do suppliers need to sign an NDA before they see your documents?", "An NDA protects your documents."
         opts = [{"label": "Yes", "say": "nda yes"}, {"label": "No", "say": "nda no"}]
@@ -65,8 +66,9 @@ def guide(db: Session, p: Project) -> dict:
     elif p.stage == "requirements":
         docs = db.scalar(select(Document.id).where(Document.project_id == p.id, Document.kind == "technical").limit(1))
         title = "Start with your documents" if not docs else "Reading your documents"
-        say = "Add your technical specification to begin." if not docs else "Reading your documents."
-        tip = "PDF, Excel, Word or a photo works." if not docs else ""
+        say = "Add your technical specification to begin." if not docs else "I am reading your specification and listing every requirement."
+        tip = "PDF, Excel, Word or a photo works." if not docs else "This takes about 2 minutes for a long document. You can leave this page; I will have it ready when you come back."
+        working = bool(docs)
     elif p.stage in ("vendor_discovery", "evaluation"):
         title, say = "Finding suppliers", "Finding and ranking suppliers."
     elif p.stage == "outreach":
@@ -82,4 +84,4 @@ def guide(db: Session, p: Project) -> dict:
         title, say = "All done", "This purchase is complete."
     else:
         title, say = "Working", p.status
-    return {"key": key, "title": title, "say": say, "tip": tip, "options": opts, "stage": p.stage}
+    return {"key": key, "title": title, "say": say, "tip": tip, "options": opts, "stage": p.stage, "working": working}

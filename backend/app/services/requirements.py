@@ -225,6 +225,22 @@ _locks: dict[int, threading.Lock] = {}
 _locks_guard = threading.Lock()
 
 
+TBC = re.compile(r"\[\s*(?:TBC|TBD)[^\]]*\]|\b(?:TBC|TBD)\b", re.I)
+TBC_ISSUE = "To be confirmed by GMT: the document leaves this value open"
+
+
+def drop_exact_duplicates(items: list[dict]) -> list[dict]:
+    """The same sentence twice (a heading and its summary, or a scan-added copy) is one requirement; the first wording is kept."""
+    seen, out = set(), []
+    for s in items:
+        key = re.sub(r"\W+", " ", s["text"].lower()).strip()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(s)
+    return out
+
+
 def extract_requirements(db: Session, project: Project) -> list[Requirement]:
     """One extraction per project at a time. An email with a spec plus a cover note starts the workflow twice at once; without this both runs
     inserted their rows and the manager saw every requirement two to four times."""
@@ -294,6 +310,10 @@ def _extract_requirements(db: Session, project: Project) -> list[Requirement]:
         s["normalized"] = {**(s["normalized"] or {}), "verification": {"by": "llm", "status": "added"}}
         structured.append({**s, "text": text, "category": cat, "excerpt": text[:300]})
     structured = req_normalize.dedupe_and_validate(structured)
+    structured = drop_exact_duplicates(structured)
+    for s in structured:  # the document itself says this value is not decided yet: the manager must supply it before suppliers can quote
+        if TBC.search(s["text"]) and TBC_ISSUE not in s["issues"]:
+            s["issues"] = [*s["issues"], TBC_ISSUE]
     # Safety net 2, grounding: every wording / number must exist in the source text
     flagged = req_verify.ground(structured, context, check_wording=method.split("+")[0] in ("llm", "nuextract"))
     method += f"+scan({added_exact})+review({review['status']})"

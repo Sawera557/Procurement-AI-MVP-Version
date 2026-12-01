@@ -41,6 +41,15 @@ async def _unsupported_file(_: Request, exc: UnsupportedFile):
     return JSONResponse(status_code=400, content={"detail": str(exc)})
 
 
+@app.middleware("http")
+async def _fresh_dashboard(request: Request, call_next):
+    """The dashboard files are re-checked on every load, so a new deployment is never hidden behind a stale cached copy."""
+    resp = await call_next(request)
+    if not request.url.path.startswith("/api"):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 app.include_router(public)
 app.include_router(router)
 

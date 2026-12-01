@@ -170,7 +170,7 @@ async function projectPage() {
   const drawer = S.drawer ? await TAB[S.drawer](p) : "";
   const tabsFor = (STEPS.find((s) => s.tabs.includes(S.drawer)) || {}).tabs || DRAWER_TABS;
   const activity = aud.filter((a) => !["chat_message", "settings_updated"].includes(a.action)).slice(0, 5);
-  const dz = g.stage === "requirements" && !g.key ? ["docs", "Drop your spec here"] : g.key === "vendor_source" ? ["vendors", "Drop a supplier list"] : p.stage === "contract" && !g.key ? ["contract", "Drop the contract here"] : null;
+  const dz = g.stage === "requirements" && !g.key && !g.working ? ["docs", "Drop your spec here"] : g.key === "vendor_source" ? ["vendors", "Drop a supplier list"] : p.stage === "contract" && !g.key ? ["contract", "Drop the contract here"] : null;
   const extra = { requirements_confirmation: ["Requirements", "Review the requirements"], outreach_batch: ["Review", "Look at the emails first"], vendor_selection: ["Compare", "Open the comparison"], contract_send: ["Contracts", "See what I found"] };
   const act = pend.find((a) => extra[a.type]);
   const other = pend.filter((a) => !["requirements_confirmation", "vendor_source", "outreach_batch", "vendor_selection", "contract_send", "legal_review"].includes(a.type));
@@ -311,6 +311,17 @@ TAB.Documents = async (p) => {
   <td>${d.kind === "technical" ? `<button class="${d.approved_for_sharing ? "ok" : "ghost"} sm" data-a="toggleShare" data-id="${d.id}" data-v="${!d.approved_for_sharing}">${d.approved_for_sharing ? "Approved" : "Not approved"}</button>` : "n/a"}</td></tr>`).join("")}</tbody></table></div></div>`;
 };
 
+const CAT_LABEL = { technical: "Technical", certification: "Certifications and standards", warranty: "Warranty and guarantees", delivery: "Delivery", budget: "Budget", commercial: "Commercial terms", other: "Other notes" };
+const reqRow = (r, c) => { const tbc = (r.issues || []).some((i) => i.startsWith("To be confirmed")), chk = !!(r.constraint && r.constraint.field);
+  return `<label class="reqrow"><input type="checkbox" class="nn" data-id="${r.id}" ${(r.non_negotiable || (!c && r.mandatory)) ? "checked" : ""} ${c ? "disabled" : ""}><span class="reqtext">${esc(r.text)}${tbc ? " " + badge("GMT to confirm", "warn") : ""}${chk ? " " + badge("auto-checked", "gray") : ""}</span></label>`; };
+const reqsList = (reqs, c) => {
+  if (!reqs.length) return "";
+  const groups = {}; reqs.forEach((r) => (groups[r.category] = groups[r.category] || []).push(r));
+  const order = Object.keys(CAT_LABEL).filter((k) => groups[k]).concat(Object.keys(groups).filter((k) => !CAT_LABEL[k])), nn = reqs.filter((r) => r.non_negotiable || (!c && r.mandatory)).length,
+    tbc = reqs.filter((r) => (r.issues || []).some((i) => i.startsWith("To be confirmed"))).length;
+  return `<p class="small muted" style="margin:8px 0 12px">${reqs.length} requirements found. <strong>${nn}</strong> are ticked as non-negotiable because the document says "must" or "shall". A supplier that misses one is marked as failing, so untick anything that is really a preference.${tbc ? ` <strong>${tbc}</strong> still have a value marked to be confirmed: fill those in before you contact suppliers.` : ""}</p>
+  ${order.map((k, i) => `<details class="reqgroup" ${i === 0 ? "open" : ""}><summary><strong>${CAT_LABEL[k] || esc(k)}</strong> <span class="muted small">${groups[k].length}</span></summary>${groups[k].map((r) => reqRow(r, c)).join("")}</details>`).join("")}`;
+};
 const lotsCard = (p, reqs) => {
   if (reqs.length < 4 || p.package) return p.package ? `<div class="card"><h3 style="margin:0">Part of package “${esc(p.package)}”</h3><p class="small muted" style="margin:6px 0 0">Each lot runs as its own purchase with its own suppliers and quotes. See the package total on the home page.</p></div>` : "";
   const lp = S.tmp.lots;
@@ -327,11 +338,7 @@ TAB.Requirements = async (p) => {
   const sh = p.shareable || {};
   return `${c ? banner("Requirements confirmed. You can still adjust sharing / NDA below.", "ok") : ""}
   <div class="card"><div class="row"><h2 style="margin:0">Extracted requirements</h2>${c ? "" : '<button class="ghost sm right" data-a="reextract">Re-extract</button>'}</div>
-  ${reqs.length ? `<table><thead><tr><th>Non-negotiable</th><th>Requirement</th><th>Category</th><th>Check I will apply</th></tr></thead><tbody>${reqs.map((r) => `<tr>
-  <td><input type="checkbox" class="nn" data-id="${r.id}" ${(r.non_negotiable || (!c && r.mandatory)) ? "checked" : ""} ${c ? "disabled" : ""}> ${r.mandatory ? badge("mandatory in doc", "warn") : ""}</td>
-  <td>${esc(r.text)}${r.source_excerpt ? `<div class="small muted">“${esc(r.source_excerpt)}”</div>` : ""}</td><td>${badge(r.category, "gray")}</td>
-  <td class="small">${r.constraint && r.constraint.field ? esc(`${r.constraint.field} ${r.constraint.op} ${JSON.stringify(r.constraint.value)}`) : '<span class="muted">manual review</span>'}</td></tr>`).join("")}</tbody></table>`
-    : ''}</div>
+  ${reqsList(reqs, c)}</div>
   ${lotsCard(p, reqs)}
   <div class="grid2"><div class="card"><h3>Add a non-negotiable not in the documents</h3>
   <div class="col"><select id="x-cat">${["budget", "delivery", "warranty", "certification", "commercial", "technical", "other"].map((x) => `<option>${x}</option>`).join("")}</select>

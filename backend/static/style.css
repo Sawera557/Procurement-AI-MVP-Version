@@ -229,3 +229,7 @@ details.foot { border-top: 1px solid var(--line); padding-top: 16px; } details.f
 
 /* no replayed entrance animations when a background refresh redraws the same view */
 #app.still .scrim, #app.still .drawer, #app.still .pop, #app.still .hero2, #app.still .card { animation: none !important; }
+/* requirements list: grouped, one line per requirement */
+.reqgroup { border-top: 1px solid var(--line); padding: 6px 0; } .reqgroup summary { cursor: pointer; padding: 6px 0; }
+.reqrow { display: flex; gap: 10px; align-items: flex-start; padding: 6px 4px; border-radius: 8px; cursor: pointer; } .reqrow:hover { background: var(--soft); }
+.reqrow input { margin-top: 3px; flex: none; } .reqtext { line-height: 1.4; }
