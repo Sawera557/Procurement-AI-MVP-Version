@@ -90,6 +90,10 @@ class Settings(BaseSettings):
     watchlist_names: str = ""  # companies GMT must not deal with (internal watch list), matched against supplier names
     baseline_certifications: str = ""  # e.g. "ISO 9001,CE": a quoted supplier offering none of these is flagged
 
+    # Reading a specification: time boxes so one slow AI provider cannot hold the manager up
+    read_budget_seconds: int = 90  # sections the models have not answered by then are read by the rule-based reader instead
+    review_budget_seconds: int = 45  # the second-opinion review is skipped (the requirements are kept) if it takes longer than this
+
     # Outreach pacing (seconds between messages)
     send_delay_min: float = 2.0
     send_delay_max: float = 3.0

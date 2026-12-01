@@ -9,6 +9,7 @@ import logging
 import re
 
 from .. import llm
+from ..config import get_settings
 
 log = logging.getLogger(__name__)
 _NUM = re.compile(r"\d[\d,]*(?:\.\d+)?")
@@ -83,8 +84,36 @@ REVIEW_SYSTEM = ("You are a meticulous technical reviewer checking an extraction
                  "Judge only from the document. Quote the source exactly; never paraphrase a quote. Never invent requirements.")
 
 
+REVIEW_BATCH = 18  # requirements checked per model call: a long list in one call means minutes of generation, small batches run side by side
+
+
 def llm_review(source: str, structured: list[dict]) -> dict:
-    """Second-pass review. Mutates `structured` (flags / corrections) and returns {status, confirmed, corrected, disputed, added: [...]}"""
+    """Second-pass review. Mutates `structured` (flags / corrections) and returns {status, confirmed, corrected, disputed, added: [...]}.
+    A long list is checked in batches at the same time; only the first batch is asked for requirements the list is missing."""
+    if len(structured) <= REVIEW_BATCH:
+        return _review_one(source, structured)
+    import threading
+    from concurrent.futures import ThreadPoolExecutor, wait
+    batches = [structured[i:i + REVIEW_BATCH] for i in range(0, len(structured), REVIEW_BATCH)]
+    cancelled = threading.Event()
+    ex = ThreadPoolExecutor(max_workers=min(len(batches), 4))
+    futs = [ex.submit(_review_one, source, b, i == 0, cancelled) for i, b in enumerate(batches)]
+    done, late = wait(futs, timeout=get_settings().review_budget_seconds)
+    cancelled.set()  # batches still running must not touch the list any more
+    ex.shutdown(wait=False, cancel_futures=True)
+    reports = [f.result() for f in done if not f.exception()]
+    total = {"status": "failed" if not late else "timeout", "confirmed": 0, "corrected": 0, "disputed": 0, "added": []}
+    for r in reports:
+        if r["status"] == "done" and total["status"] == "failed":
+            total["status"] = "done"
+        for k in ("confirmed", "corrected", "disputed", "unverified"):
+            if r.get(k):
+                total[k] = total.get(k, 0) + r[k]
+        total["added"] += r["added"]
+    return total
+
+
+def _review_one(source: str, structured: list[dict], ask_missing: bool = True, cancelled=None) -> dict:
     report = {"status": "skipped", "confirmed": 0, "corrected": 0, "disputed": 0, "added": []}
     if not structured or not llm.available():
         return report
@@ -93,13 +122,17 @@ def llm_review(source: str, structured: list[dict]) -> dict:
     res = llm.complete_json(
         REVIEW_SYSTEM,
         "Check each extracted requirement against the DOCUMENT. For every id answer whether label, value, unit, operator "
-        "(>= minimum, <= maximum, = exact) and priority (mandatory|preferred|info) are right. Then list requirements with a "
-        "number, unit, standard or certificate that the document states but the list lacks.\n"
+        "(>= minimum, <= maximum, = exact) and priority (mandatory|preferred|info) are right. "
+        + ("Then list requirements with a number, unit, standard or certificate that the document states but the list lacks.\n"
+           if ask_missing else 'Return an empty "missing" list.\n') +
         "Return JSON: {\"verdicts\":[{\"id\":int,\"status\":\"correct\"|\"incorrect\",\"evidence\":str (exact quote from the document),"
         "\"fix\":{\"label\":str,\"value\":str,\"unit\":str,\"operator\":str,\"priority\":str}|null,\"reason\":str}],"
         "\"missing\":[{\"text\":str (exact sentence from the document),\"category\":str,\"label\":str,\"value\":str,\"unit\":str,"
         "\"operator\":str,\"priority\":str}]}\n\nEXTRACTED:\n" + __import__("json").dumps(listing, ensure_ascii=False)
         + "\n\nDOCUMENT:\n" + source[:30000], tier="strong")
+    if cancelled is not None and cancelled.is_set():  # the time box ended while we waited for the model: leave the list as it is
+        report["status"] = "skipped"
+        return report
     if not isinstance(res, dict):
         report["status"] = "failed"
         return report

@@ -229,6 +229,54 @@ TBC = re.compile(r"\[\s*(?:TBC|TBD)[^\]]*\]|\b(?:TBC|TBD)\b", re.I)
 TBC_ISSUE = "To be confirmed by GMT: the document leaves this value open"
 
 
+CHUNK_CHARS = 6000  # a section of a long specification is read in one call; sections are read at the same time
+
+
+def split_sections(text: str, size: int | None = None) -> list[str]:
+    """Pieces of about `size` characters cut at a heading or a blank line (never mid-sentence), so each can be read on its own."""
+    size = size or CHUNK_CHARS
+    if len(text) <= size * 1.3:
+        return [text]
+    pieces, cur = [], []
+    n = 0
+    for line in text.split("\n"):
+        heading = bool(_SECTION.match(line.strip())) or line.startswith("#")
+        if cur and ((n >= size and (heading or not line.strip())) or n >= size * 1.5):
+            pieces.append("\n".join(cur))
+            cur, n = [], 0
+        cur.append(line)
+        n += len(line) + 1
+    if cur:
+        pieces.append("\n".join(cur))
+    return [p for p in pieces if p.strip()]
+
+
+def llm_extract(context: str) -> list[dict] | None:
+    """Requirements read by the LLM. A long document is split into sections that are read concurrently, so the wait is that of the
+    slowest section, not of the whole document. A section no model could read falls back to the rule-based reader."""
+    from concurrent.futures import ThreadPoolExecutor, wait
+    prompt = EXTRACT_PROMPT.replace("{categories}", str(CATEGORIES))
+
+    def one(part: str):
+        res = llm.complete_json(EXTRACT_SYSTEM, prompt + part, tier="strong")
+        return res["requirements"] if isinstance(res, dict) and res.get("requirements") else None
+
+    parts = split_sections(context)
+    ex = ThreadPoolExecutor(max_workers=min(len(parts), 4))
+    futs = [ex.submit(one, p) for p in parts]
+    wait(futs, timeout=get_settings().read_budget_seconds)
+    ex.shutdown(wait=False, cancel_futures=True)  # a model still thinking is abandoned; its section goes to the rule-based reader
+    got = [f.result() if f.done() and not f.exception() else None for f in futs]
+    if not any(got):
+        return None
+    if not all(got):
+        log.warning("%d of %d sections were not read by a model in time; the rule-based reader covered them", got.count(None), len(parts))
+    items: list[dict] = []
+    for part, g in zip(parts, got):
+        items += g if g else heuristic_extract(part)
+    return items
+
+
 def drop_exact_duplicates(items: list[dict]) -> list[dict]:
     """The same sentence twice (a heading and its summary, or a scan-added copy) is one requirement; the first wording is kept."""
     seen, out = set(), []
@@ -263,9 +311,9 @@ def _extract_requirements(db: Session, project: Project) -> list[Requirement]:
     method = "heuristic"
 
     if llm.available():  # the LLM labels, units and directions far better than the text extractor, so it goes first
-        res = llm.complete_json(EXTRACT_SYSTEM, EXTRACT_PROMPT.replace("{categories}", str(CATEGORIES)) + context, tier="strong")
-        if isinstance(res, dict) and res.get("requirements"):
-            items, method = res["requirements"], "llm"
+        items = llm_extract(context)
+        if items:
+            method = "llm"
     if not items:  # fallback 1: NuExtract (verbatim text, weak structure)
         nx = nuextract(context[:12000], NUEXTRACT_TEMPLATE)
         if nx and nx.get("requirements"):
