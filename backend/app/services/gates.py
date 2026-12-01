@@ -16,9 +16,10 @@ from ..models import Project, Requirement, Vendor, VendorResponse
 from . import rfq_text
 from .compliance import merged_response_data, result_for
 
-YES = re.compile(r"^(?:yes|y|comply|complies|complied|compliant|fully compliant|confirmed?|agreed?|accepted?|ok|okay|met|meets?|will comply|we comply|we confirm|true)\b", re.I)
+YES = re.compile(r"^(?:yes|y|certified|comply|complies|complied|compliant|fully compliant|confirmed?|agreed?|accepted?|ok|okay|met|meets?|will comply|we comply|we confirm|true)\b", re.I)
 NO = re.compile(r"^(?:no|n|non[- ]?compliant|not compliant|does not|do not|cannot|can ?not|can't|unable|deviation|exception|not met|not available|false)\b", re.I)
-LINE = re.compile(r"^[\s*\-•]*Q\s?(\d{1,6})\s*[:.)=\-–—]\s*(.+?)\s*$", re.I)  # a leading ">" (quoted text) is deliberately not accepted
+# an id at the start of a line (a leading ">" = quoted text is deliberately not accepted), then a separator, a table cell break, or a Yes/No word
+START = re.compile(r"^[\s*\-•]*Q\s?(\d{1,6})(?!\d)(?:\s*([:.)=\-–—|\t])\s*|\s+(?=(?:yes|no|y|n|comply|compliant|confirmed?)\b)|\s*$)(.*?)\s*$", re.I)
 _norm = lambda s: re.sub(r"[^a-z0-9]+", " ", str(s).lower()).strip()
 
 
@@ -51,22 +52,56 @@ def classify(answer: str) -> tuple[str, str]:
     return "value", a
 
 
+def _cells(rest: str) -> list[str]:
+    """'Methane content | Yes | 96.5%' / tab- or column-separated table rows -> cells, empty ones dropped."""
+    return [c.strip(" \t*_") for c in re.split(r"\s*\|\s*|\t+|\s{3,}", rest) if c.strip(" \t*_")]
+
+
+def _is_echo(cell: str, asked: str) -> bool:
+    """The cell just repeats our question (the whole line, or its label such as 'ATEX'). A number is never an echo: 'minimum 96' may be answered '96'."""
+    said = _norm(cell)
+    if not asked or not said:
+        return False
+    if len(said) > 8 and (said == asked or asked.startswith(said) or said.startswith(asked) or asked in said):
+        return True
+    return bool(re.search(r"[a-z]{3}", said)) and not re.search(r"\d", said) and said in asked
+
+
 def parse_answers(text: str, reqs: list[Requirement]) -> dict[str, dict]:
-    """Answers written as 'Q41: Yes' lines (also inside quoted or bulleted replies). Unknown ids are ignored; the first answer per gate counts."""
+    """Answers in a reply or in the text of an attachment. Understands 'Q41: Yes', table rows ('Q41 | requirement | Yes | note', Excel tabs)
+    and PDF tables that put each cell on its own line. A leading '>' (quoted text) is ignored; a cell that just repeats our question is not an
+    answer; a bare 'Q3' followed by ordinary words is not an answer; unknown ids are ignored; the first answer per gate counts."""
     by_id = {r.id: r for r in reqs}
+    asked = {i: _norm(rfq_text.rfq_line(r) or "") for i, r in by_id.items()}
+    lines = (text or "").splitlines()
     out: dict[str, dict] = {}
-    for raw in (text or "").splitlines():
-        m = LINE.match(raw)
+    for n, raw in enumerate(lines):
+        m = START.match(raw)
         if not m or int(m.group(1)) not in by_id or str(int(m.group(1))) in out:
             continue
-        asked = _norm(rfq_text.rfq_line(by_id[int(m.group(1))]) or "")
-        said = _norm(m.group(2))
-        if len(said) > 8 and (said == asked or asked.startswith(said) or said.startswith(asked)):
-            continue  # the supplier's mail program repeated our question; that is not an answer
-        kind, detail = classify(m.group(2))
+        rid, rest, explicit = int(m.group(1)), m.group(3).strip(), bool(m.group(2))
+        cells = _cells(rest)
+        if not rest:  # PDF tables: the id is alone on its line and each following cell is on its own line, up to the next id
+            for nxt in lines[n + 1:n + 7]:
+                if START.match(nxt):
+                    break
+                cells += _cells(nxt)
+            explicit = True
+        pick = next((c for c in cells if classify(c)[0] in ("yes", "no")), None)   # an explicit Yes/No cell wins wherever it sits in the row
+        cells = [c for c in cells if c == pick or not _is_echo(c, asked[rid])]
+        if pick is None:
+            pick = cells[0] if cells else None
+        if pick is None:
+            continue
+        cells.remove(pick)
+        cells.insert(0, pick)
+        kind, detail = classify(cells[0])
+        if kind == "value" and not explicit:
+            continue  # "Q3 results were good" in a normal sentence: only Yes/No may follow an id without a separator
+        note = " ".join([detail] + cells[1:]).strip(" -–—:.,")
         if kind == "value" and not detail:
             continue
-        out[str(int(m.group(1)))] = {"answer": kind, "value": detail[:200], "evidence": raw.strip()[:240], "source": "supplier"}
+        out[str(rid)] = {"answer": kind, "value": (detail if kind == "value" else note)[:200], "evidence": raw.strip()[:240], "source": "supplier"}
     return out
 
 
@@ -127,13 +162,21 @@ def draft_questionnaires(db: Session, project: Project) -> int:
     """Ask every supplier that has replied but not answered all gates to confirm the rest. Drafts only: one batch the manager approves."""
     from ..models import OutreachEmail
     from . import outreach
-    from .responses import _pending_followup
-    drafts = []
+    drafts, appended = [], 0
     for v in db.scalars(select(Vendor).where(Vendor.project_id == project.id, Vendor.status == "responded")):
-        if (v.diligence or {}).get("status") == "blocked" or _pending_followup(db, v.id):
+        if (v.diligence or {}).get("status") == "blocked":
             continue
         todo = unanswered(db, project, v)
         if not todo:
+            continue
+        e = db.scalar(select(OutreachEmail).where(OutreachEmail.vendor_id == v.id, OutreachEmail.kind == "followup",
+                                                  OutreachEmail.status.in_(["draft", "approved"])).order_by(OutreachEmail.id.desc()))
+        if e:  # a follow-up for this supplier is already waiting for approval: add the questions to it instead of sending two mails
+            if e.status == "draft" and "Compliance confirmation" not in e.body:
+                block = questionnaire_text(todo)
+                sig = (project.signature or "").strip()
+                e.body = (e.body.rstrip()[:-len(sig)].rstrip() + "\n\n" + block + "\n" + sig + "\n") if sig and e.body.rstrip().endswith(sig) else e.body.rstrip() + "\n\n" + block
+                appended += 1
             continue
         first = db.scalar(select(OutreachEmail).where(OutreachEmail.vendor_id == v.id, OutreachEmail.kind == "outreach").order_by(OutreachEmail.id))
         body = (f"Dear {v.name} team,\n\nThank you for your quotation. To complete our evaluation, please confirm the following requirements.\n\n"
@@ -143,11 +186,10 @@ def draft_questionnaires(db: Session, project: Project) -> int:
                           reply_to_thread=first.thread_id if first else "")
         db.add(e)
         drafts.append(e)
-    if not drafts:
-        return 0
-    db.flush()
-    outreach.create_batch_approval(db, project, drafts, "outreach_batch", f"Ask {len(drafts)} supplier(s) to confirm the compliance requirements")
-    return len(drafts)
+    if drafts:
+        db.flush()
+        outreach.create_batch_approval(db, project, drafts, "outreach_batch", f"Ask {len(drafts)} supplier(s) to confirm the compliance requirements")
+    return len(drafts) + appended
 
 
 def unanswered(db: Session, project: Project, vendor: Vendor) -> list[Requirement]:

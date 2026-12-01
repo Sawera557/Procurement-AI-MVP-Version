@@ -224,6 +224,19 @@ def missing_fields(data: dict) -> list[str]:
     return [label for f, label in REQUIRED_FIELDS.items() if data.get(f) in (None, "", [])]
 
 
+ATTACHMENT_TYPES = (".pdf", ".xlsx", ".docx", ".txt", ".csv", ".png", ".jpg", ".jpeg", ".webp")
+ATTACH_CHARS = 20000  # a compliance matrix or price list can be long; the quote reader only looks at what is added to the message body
+
+
+def ingest_attachment(db: Session, project: Project, vendor_id: int, filename: str, data: bytes) -> tuple[dict, str]:
+    """Store a supplier's attachment and return (record, text to append to the message). Quotes and compliance sheets are read like the email
+    itself (PDF text, Excel rows, Word text, or a vision model for photos and scans); contracts are only stored for the contract stage."""
+    kind = "contract" if re.search(r"contract|agreement|terms", filename, re.I) else "quote"
+    doc = store_document(db, project, filename, data, kind=kind, source="email", vendor_id=vendor_id)
+    extra = f"\n\n[Attachment {filename}]\n{doc.text[:ATTACH_CHARS]}" if kind == "quote" else ""
+    return {"filename": filename, "document_id": doc.id, "kind": kind}, extra
+
+
 def fetch_thread(db: Session, project: Project, vendor_id: int, thread_id: str) -> int:
     """Pull new inbound messages for ONE approved thread. Returns count stored."""
     new = 0
@@ -236,15 +249,13 @@ def fetch_thread(db: Session, project: Project, vendor_id: int, thread_id: str) 
         body = m["body"]
         saved = []
         for a in m["attachments"]:
-            if Path(a["filename"]).suffix.lower() not in (".pdf", ".xlsx", ".docx", ".txt", ".csv"):
+            if Path(a["filename"]).suffix.lower() not in ATTACHMENT_TYPES:
                 continue
             try:
                 data = maton.gmail_get_attachment(creds, m["id"], a["attachment_id"])
-                kind = "contract" if re.search(r"contract|agreement|terms", a["filename"], re.I) else "quote"
-                doc = store_document(db, project, a["filename"], data, kind=kind, source="email", vendor_id=vendor_id)
-                saved.append({"filename": a["filename"], "document_id": doc.id, "kind": kind})
-                if kind == "quote":
-                    body += f"\n\n[Attachment {a['filename']}]\n{doc.text[:8000]}"
+                entry, extra = ingest_attachment(db, project, vendor_id, a["filename"], data)
+                saved.append(entry)
+                body += extra
             except Exception as exc:
                 log.warning("attachment fetch failed: %s", exc)
         db.add(EmailMessage(project_id=project.id, vendor_id=vendor_id, thread_id=thread_id, message_id=m["id"],
