@@ -22,6 +22,15 @@ def _money(n, cur):
     return "n/a" if n is None else f"{cur or ''} {float(n):,.0f}".strip()
 
 
+def risks_html(risks: list) -> str:
+    """Specific risks as a list; the many 'not yet confirmed' requirements as one counted line followed by the list."""
+    open_ = [r[19:] for r in risks if r.startswith("Not yet confirmed: ")]
+    rest = [r for r in risks if not r.startswith("Not yet confirmed: ")]
+    ul = lambda a: "<ul>" + "".join(f"<li>{e(str(x))}</li>" for x in a) + "</ul>"
+    out = (ul(rest) if rest else "") + (f"<p><strong>{len(open_)}</strong> requirement(s) not yet confirmed by this supplier:</p>{ul(open_)}" if open_ else "")
+    return out or "-"
+
+
 def ddcell(d: dict) -> str:
     """Due-diligence result for the pack: the verdict, then every check that did not pass, with its reason."""
     if not d.get("status"):
@@ -55,7 +64,7 @@ def build_pack(db: Session, project: Project) -> str:
              line("Payment terms", lambda v: e(str(v["payment_terms"] or "n/a"))) +
              line("Due diligence", lambda v: ddcell(v.get("diligence") or {})) +
              line("Non-negotiables", lambda v: '<span class="ok">All met</span>' if v["compliant"] else '<span class="bad">Fails</span>') +
-             line("Pros", lambda v: li(v["pros"])) + line("Cons", lambda v: li(v["cons"])) + line("Risks / open items", lambda v: li(v["risks"])) +
+             line("Pros", lambda v: li(v["pros"])) + line("Cons", lambda v: li(v["cons"])) + line("Risks / open items", lambda v: risks_html(v["risks"])) +
              "</tbody></table>") if vendors else '<p class="muted">No supplier has quoted yet.</p>'
 
     decision = (f"<p><strong>Selected supplier:</strong> {e(chosen.name)}</p>" if chosen else

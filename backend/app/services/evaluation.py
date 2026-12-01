@@ -257,7 +257,8 @@ def score_vendors(db: Session, project: Project, reshortlist: bool = True) -> li
             basis["certifications"] = f"{len(unk_certs)} mandatory certificate(s) not confirmed in the reply"
         unknown = [c["text"][:70] for c in comp.values() if c["result"] == "unknown"]
         if unknown and v.status in ("responded",):
-            missing.append("confirmation of: " + "; ".join(unknown[:3]))
+            missing.append(f"confirmation of {len(unknown)} non-negotiable requirement{'s' if len(unknown) > 1 else ''} (listed under Not yet confirmed)"
+                           if len(unknown) > 3 else "confirmation of: " + "; ".join(unknown))
         if "_tech" in (v.score_basis or {}):
             basis["_tech"] = v.score_basis["_tech"]
         v.scores, v.score_basis, v.total_score = scores, basis, round(total, 1)

@@ -51,3 +51,18 @@ def test_listing_carries_the_suggestion_and_confirm_as_shown_uses_it(client):
         appr.decide(db, ap.id, "approved", "manager", {"nda_required": False, "nda_signed": False})
     after = {r["text"]: r["non_negotiable"] for r in client.get(f"/api/projects/{p['id']}/requirements").json()}
     assert after["CH4 content ≥ 96 vol%"] is True and after["Raw biogas CH4 52–62 vol%, design point 55%"] is False
+
+
+def test_a_certificate_the_quote_does_not_mention_is_unconfirmed_not_failed():
+    from app.services.compliance import check_constraint
+    need = {"field": "certifications", "op": "includes", "value": ["ATEX 2014/34/EU", "IEC 60079"]}
+    assert check_constraint(need, {"certifications": ["ATEX 2014/34/EU", "IEC 60079-10"]}) == "pass"
+    assert check_constraint(need, {"certifications": ["ATEX"]}) == "unknown"       # a short list is not a refusal
+    assert check_constraint(need, {"certifications": ["ISO 9001"]}) == "unknown"
+    assert check_constraint({"field": "warranty_months", "op": "min", "value": 24}, {"warranty_months": 12}) == "fail"  # real numbers still fail
+
+
+def test_decision_pack_groups_unconfirmed_requirements():
+    from app.services.decision_pack import risks_html
+    html = risks_html(["Missing: payment terms"] + [f"Not yet confirmed: Item {i}" for i in range(5)])
+    assert "<strong>5</strong> requirement(s) not yet confirmed" in html and "Missing: payment terms" in html and html.count("Item") == 5

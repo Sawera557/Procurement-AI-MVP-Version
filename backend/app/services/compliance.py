@@ -78,7 +78,9 @@ def check_constraint(constraint: dict, data: dict) -> str:
             need = {re.sub(r"[\s\-:]", "", str(c)).lower() for c in (want if isinstance(want, list) else [want])}
             # "ISO 9001:2015" satisfies "ISO 9001"
             ok = all(any(h.startswith(n) for h in have) for n in need)
-            return "pass" if ok else "fail"
+            # A quotation's certificate list is rarely complete and "or national equivalent" cannot be matched by a code, so a missing
+            # certificate is "not confirmed", never "fails": a supplier is not disqualified by what it did not mention.
+            return "pass" if ok else "unknown"
     except (TypeError, ValueError):
         return "unknown"
     return "unknown"

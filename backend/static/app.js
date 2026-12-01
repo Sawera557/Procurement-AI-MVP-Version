@@ -434,6 +434,11 @@ const quoteForm = (v) => !v ? "" : `<div class="card" style="border-color:var(--
   <div class="col"><label class="small">Warranty (months)<input id="q-war" type="number" min="1" value="${v.warranty_months ?? ""}">${srcNote(v, "warranty_months")}</label><label class="small">Running cost per year (energy, consumables, maintenance)<input id="q-run" type="number" min="0" value="${v.annual_running_cost ?? ""}"></label>
   <label class="small">Years to compare over<input id="q-yrs" type="number" min="1" max="50" value="${v.lifetime_years ?? 10}"></label></div></div>
   <div class="row" style="margin-top:10px"><button data-a="saveFigures" data-v="${v.vendor_id}">Save as checked</button><button class="ghost" data-a="checkFigures" data-v="0">Cancel</button></div></div>`;
+const riskList = (a) => {
+  const open = (a || []).filter((x) => x.startsWith("Not yet confirmed: ")), rest = (a || []).filter((x) => !x.startsWith("Not yet confirmed: "));
+  const li = (arr) => `<ul class="tight small">${arr.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
+  return (rest.length ? li(rest) : "") + (open.length ? `<details class="small"><summary><strong>${open.length}</strong> requirement${open.length > 1 ? "s" : ""} not yet confirmed</summary>${li(open.map((x) => x.slice(19)))}</details>` : "") || "-";
+};
 const DD = { ok: ["checks passed", "ok"], review: ["needs a look", "warn"], blocked: ["blocked", "bad"] };
 const ddBadge = (d) => (d && d.status ? badge("Due diligence: " + DD[d.status][0], DD[d.status][1]) : "");
 const ddChecks = (d) => (!d || !d.checks ? "" : `<ul class="tight small">${d.checks.map((c) => `<li>${badge(c.result === "pass" ? "pass" : c.result === "fail" ? "fail" : c.result === "warn" ? "check" : "unknown", { pass: "ok", fail: "bad", warn: "warn" }[c.result] || "gray")} <strong>${esc(c.label)}:</strong> ${esc(c.detail)}</li>`).join("")}</ul>`);
@@ -450,7 +455,7 @@ TAB.Compare = async (p) => {
     ["Figures", (v) => `<button class="ghost sm" data-a="checkFigures" data-v="${v.vendor_id}">Check / edit</button>`], ["Delivery", (v) => (v.delivery_days ? v.delivery_days + " days" : "n/a")],
     ["Warranty", (v) => (v.warranty_months ? v.warranty_months + " months" : "n/a")], ["Certifications", (v) => esc((v.certifications || []).join(", ") || "n/a")], ["Payment terms", (v) => esc(v.payment_terms || "n/a")],
     ["Due diligence", (v) => ddBadge(v.diligence) + ddChecks(v.diligence)], ["Non-negotiables", (v) => badge(v.compliant ? "all met / no failure" : "FAILS", v.compliant ? "ok" : "bad")], ["Previous GMT vendor", (v) => (v.previous_relationship ? "Yes" : "No")],
-    ["Pros", (v) => li(v.pros)], ["Cons", (v) => li(v.cons)], ["Risks / open items", (v) => li(v.risks)]];
+    ["Pros", (v) => li(v.pros)], ["Cons", (v) => li(v.cons)], ["Risks / open items", (v) => riskList(v.risks)]];
   return `${prios}<div class="card"><h2>AI recommendation</h2><p>${esc(c.recommendation.summary)}</p>
   <button class="ghost" data-a="researchRep">Research public reputation of the shortlist</button>
   <button class="ghost" data-a="exportXlsx">Download vendor ranking (Excel)</button>
