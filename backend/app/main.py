@@ -1,7 +1,8 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from pathlib import Path
 
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from . import security
 from .api import public, router
 from .config import get_settings
+from .filetypes import UnsupportedFile
 from .db import init_db
 from .services import workflow
 from .workers import scheduler
@@ -32,6 +34,13 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="GMT Procurement AI Employee", version="0.1.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=[o.strip() for o in get_settings().cors_origins.split(",") if o.strip()],
                    allow_methods=["*"], allow_headers=["*"], allow_credentials=True)
+
+
+@app.exception_handler(UnsupportedFile)
+async def _unsupported_file(_: Request, exc: UnsupportedFile):
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
 app.include_router(public)
 app.include_router(router)
 

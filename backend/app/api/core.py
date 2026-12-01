@@ -23,6 +23,13 @@ def security_report():
     return {"findings": security.findings()}
 
 
+@router.get("/ai/usage")
+def ai_usage():
+    """How the AI providers have behaved since the last restart: calls, failures, speed and tokens. No prompt text."""
+    from .. import llm
+    return llm.usage_summary()
+
+
 @router.get("/integrations/check")
 def integrations_check():
     """Make one real, read-only call per configured integration, so 'configured' is not mistaken for 'working'."""

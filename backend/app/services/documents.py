@@ -12,13 +12,19 @@ from sqlalchemy.orm import Session
 from .. import audit
 from ..models import DocChunk, Document, Project
 from . import storage
+from .. import filetypes
 
 log = logging.getLogger(__name__)
 TEXT_EXT = {".txt", ".md", ".csv", ".tsv", ".json", ".eml"}
-IMG_EXT = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
+IMG_EXT = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".gif"}
 
 
 def _ocr_image_bytes(data: bytes) -> str:
+    """Photos and scans: a vision model first (reads tables, stamps and handwriting-like fonts far better), local Tesseract as the fallback."""
+    from .. import vision
+    text = vision.read_image(data)
+    if text:
+        return text
     try:
         import pytesseract
         from PIL import Image
@@ -91,6 +97,8 @@ def chunk_text(text: str, size: int = 1200, overlap: int = 150) -> list[str]:
 
 def store_document(db: Session, project: Project, filename: str, data: bytes, kind: str = "technical",
                    source: str = "upload", vendor_id: int | None = None, text: str | None = None) -> Document:
+    if text is None:
+        filetypes.check_upload(filename, data)  # the bytes must be what the name says; raises UnsupportedFile (HTTP 400)
     stored = storage.save(project.id, filename, data)
     body = text if text is not None else parse_bytes(filename, data)
     doc = Document(project_id=project.id, filename=filename, kind=kind, source=source, vendor_id=vendor_id,

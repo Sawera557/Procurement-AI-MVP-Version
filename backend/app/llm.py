@@ -10,7 +10,9 @@
 import json
 import logging
 import re
+import threading
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import httpx
@@ -19,7 +21,38 @@ from .config import get_settings
 
 log = logging.getLogger(__name__)
 _client = None
+_tl = threading.local()  # token usage of the call running on this thread (set by providers that report it)
+_calls: deque = deque(maxlen=1000)  # recent calls, newest last: for the usage summary (in memory; resets on restart)
+_calls_lock = threading.Lock()
 NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
+
+
+def now() -> float:
+    return time.perf_counter()
+
+
+def record(provider: str, tier: str, started: float, chars_in: int, chars_out: int, ok: bool, tokens_in: int = 0, tokens_out: int = 0) -> None:
+    """One line per model call: who answered, how long it took, how much text, and tokens when the provider reports them."""
+    with _calls_lock:
+        _calls.append({"at": time.time(), "provider": provider, "tier": tier, "seconds": round(time.perf_counter() - started, 2), "ok": ok,
+                       "chars_in": chars_in, "chars_out": chars_out, "tokens_in": tokens_in, "tokens_out": tokens_out})
+
+
+def usage_summary(last: int = 1000) -> dict:
+    """Per provider: calls, failures, average seconds and tokens. Never contains prompt text."""
+    with _calls_lock:
+        rows = list(_calls)[-last:]
+    out: dict[str, dict] = {}
+    for r in rows:
+        s = out.setdefault(r["provider"], {"calls": 0, "failed": 0, "seconds": 0.0, "tokens_in": 0, "tokens_out": 0, "chars_in": 0, "chars_out": 0})
+        s["calls"] += 1
+        s["failed"] += 0 if r["ok"] else 1
+        s["seconds"] += r["seconds"]
+        for k in ("tokens_in", "tokens_out", "chars_in", "chars_out"):
+            s[k] += r[k]
+    for s in out.values():
+        s["avg_seconds"] = round(s.pop("seconds") / s["calls"], 2)
+    return {"calls": len(rows), "providers": out, "down": sorted(n for n, t in _down.items() if t > time.time())}
 
 
 def _models(csv: str) -> list[str]:
@@ -56,6 +89,8 @@ def _anthropic(system: str, prompt: str, max_tokens: int, timeout: float) -> str
     _client = _client or anthropic.Anthropic(api_key=s.anthropic_api_key)
     msg = _client.messages.create(model=s.llm_model, max_tokens=max_tokens, system=system,
                                   messages=[{"role": "user", "content": prompt}], timeout=timeout)
+    u = getattr(msg, "usage", None)
+    _tl.usage = (getattr(u, "input_tokens", 0) or 0, getattr(u, "output_tokens", 0) or 0)
     return "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
 
 
@@ -108,11 +143,15 @@ def _live(tier: str) -> list[str]:
 
 
 def _try(name: str, system: str, prompt: str, max_tokens: int, timeout: float) -> tuple[str, str | None]:
+    t0, _tl.usage = now(), (0, 0)
     try:
         out = _call(name, system, prompt, max_tokens, timeout)
         if out and out.strip():
+            record(name, "text", t0, len(system) + len(prompt), len(out), True, *_tl.usage)
             return name, out
+        record(name, "text", t0, len(system) + len(prompt), 0, False, *_tl.usage)
     except Exception as exc:
+        record(name, "text", t0, len(system) + len(prompt), 0, False)
         _down[name] = time.time() + 180
         log.warning("LLM %s failed (skipped for 3 min): %s", name, str(exc)[:160])
     return name, None
