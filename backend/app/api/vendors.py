@@ -9,7 +9,8 @@ from .. import audit
 from ..db import get_db
 from ..models import Approval, Project, Vendor
 from ..services import documents as docs_svc
-from ..services import evaluation, vendors as vendor_svc, workflow
+from ..services import diligence, evaluation, vendors as vendor_svc, workflow
+from ..services.compliance import merged_response_data
 from ..services import vendor_quality as vq
 from .common import _after_vendor_list, get_project, router, row
 
@@ -66,6 +67,11 @@ def vendor_out(v: Vendor) -> dict:
 def list_vendors(pid: int, db: Session = Depends(get_db)):
     get_project(db, pid)
     vs = db.scalars(select(Vendor).where(Vendor.project_id == pid)).all()
+    fresh = [v for v in vs if not v.diligence]
+    for v in fresh:  # a supplier added since the last scoring still shows its due-diligence result straight away
+        v.diligence = diligence.screen(db, v, merged_response_data(db, v.id).get("certifications"))
+    if fresh:
+        db.commit()
     vs.sort(key=lambda v: (v.rank is None, v.rank or 0, v.id))
     return [vendor_out(v) for v in vs]
 

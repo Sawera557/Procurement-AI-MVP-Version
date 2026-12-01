@@ -101,10 +101,10 @@ async function render(force) {
 }
 setInterval(() => render(false), 5000);
 
-const pcard = (p) => { const i = Math.max(0, STEPS.findIndex((s) => s.stage === p.stage)); return `<div class="pcard"><a class="plink" href="#/p/${p.id}">
-    <div class="row"><strong>${esc(p.name)}</strong> ${badge("GMT-P" + p.id, "")}${p.pending_approvals ? badge("needs you", "warn") : p.stage === "closed" ? badge("completed", "ok") : ""}</div>
-    <div class="small muted">${esc(p.status)}</div><div class="bar" style="margin-top:8px"><div style="width:${Math.round(((i + 1) / STEPS.length) * 100)}%"></div></div>
-    <div class="small muted" style="margin-top:4px">Step ${i + 1} of ${STEPS.length}: ${esc(STEPS[i].label)}</div></a>
+const pcard = (p) => { const i = Math.max(0, STEPS.findIndex((s) => s.stage === p.stage)); return `<div class="pcard"><a class="plink" href="#/p/${p.id}">
+    <div class="row"><strong>${esc(p.name)}</strong> ${badge("GMT-P" + p.id, "")}${p.pending_approvals ? badge("needs you", "warn") : p.stage === "closed" ? badge("completed", "ok") : ""}</div>
+    <div class="small muted">${esc(p.status)}</div><div class="bar" style="margin-top:8px"><div style="width:${Math.round(((i + 1) / STEPS.length) * 100)}%"></div></div>
+    <div class="small muted" style="margin-top:4px">Step ${i + 1} of ${STEPS.length}: ${esc(STEPS[i].label)}</div></a>
     ${projActions(p)}</div>`; };
 const gbp = (n) => "£" + Math.round(n).toLocaleString();
 const packageBlocks = (projects) => {
@@ -120,7 +120,7 @@ const packageBlocks = (projects) => {
 };
 
 async function homePage() {
-  const [projects, health] = await Promise.all([api("/projects"), api("/health")]);
+  const [projects, health, approved] = await Promise.all([api("/projects"), api("/health"), api("/approved-suppliers")]);
   const ents = Object.entries(health.integrations), live = ents.filter(([, v]) => v).length;
   const integ = ents.map(([k, v]) => badge(`${k.replace("_", " ")}: ${v ? "live" : "off"}`, v ? "ok" : "gray")).join(" ");
   return `<div class="home">
@@ -133,7 +133,12 @@ async function homePage() {
 </div>
   ${projects.length ? packageBlocks(projects) : ""}
   <details class="foot"><summary>Connections (${live} of ${ents.length} live)</summary><div class="pill-row" style="margin-top:8px">${integ}</div>
-  <button class="ghost sm" data-a="tokens">Access tokens</button></details></div>`;
+  <button class="ghost sm" data-a="tokens">Access tokens</button></details>
+  <details class="foot"><summary>GMT approved suppliers (${approved.length})</summary>
+  <p class="small muted" style="margin:8px 0">Suppliers on this list are flagged and count as a known relationship when ranking. Import a CSV with columns name, website, email, notes.</p>
+  ${dropzone("approved", "Drop your approved supplier list (CSV)")}
+  <div class="row" style="margin-top:8px"><input id="ap-name" placeholder="Company" style="flex:2"><input id="ap-web" placeholder="Website" style="flex:2"><button class="ghost sm" data-a="approvedAdd">Add</button></div>
+  <div class="pill-row" style="margin-top:8px">${approved.map((a) => `<span class="badge ok">${esc(a.name)} <span style="cursor:pointer" data-a="approvedDel" data-id="${a.id}" title="Remove">×</span></span>`).join(" ") || '<span class="small muted">No approved suppliers yet.</span>'}</div></details></div>`;
 }
 
 const projActions = (p) => `<div class="pactions"><button class="ghost sm" data-a="editProject" data-id="${p.id}" data-name="${esc(p.name)}">Edit</button><button class="ghost sm" data-a="setPackage" data-id="${p.id}" data-pkg="${esc(p.package || "")}">Package</button>${p.stage === "closed" ? "" : `<button class="ghost sm ok-t" data-a="completeProject" data-id="${p.id}">Completed</button>`}<button class="ghost sm del" data-a="deleteProject" data-id="${p.id}" data-name="${esc(p.name)}">Delete</button></div>`;
@@ -345,10 +350,10 @@ TAB.Vendors = async (p) => {
   <div class="row"><input id="nv-name" placeholder="Company" style="flex:2"><input id="nv-web" placeholder="Website" style="flex:2"><input id="nv-mail" placeholder="Email" style="flex:2"><button data-a="addVendor">Add</button></div></div></div>
   <div class="card"><h2>Ranked vendors</h2>${vs.length ? "" : ''}
   <table><thead><tr><th>#</th><th>Vendor</th><th>Status</th><th>Score</th>${CRIT.map((c) => `<th>${c.slice(0, 5)}</th>`).join("")}<th>Missing</th><th></th></tr></thead><tbody>
-  ${vs.map((v) => { const open = S.tmp.open === v.id; return `<tr><td>${v.rank ?? "n/a"}</td><td><strong>${esc(v.name)}</strong><div class="small muted">${esc(v.email || "no email")} · ${esc(v.source.replace("_", " "))}${v.previous_gmt_relationship ? " · previous GMT vendor" : ""}</div>${(() => { const c = (v.profile || {}).companies_house; return c && c.company_number ? `<div class="small">${badge(c.status === "active" ? "UK company verified" : "Company " + c.status, c.status === "active" ? "green" : "red")} <span class="muted">No. ${esc(c.company_number)}</span></div>` : ""; })()}</td>
+  ${vs.map((v) => { const open = S.tmp.open === v.id; return `<tr><td>${v.rank ?? "n/a"}</td><td><strong>${esc(v.name)}</strong> ${v.diligence && v.diligence.status && v.diligence.status !== "ok" ? ddBadge(v.diligence) : ""}<div class="small muted">${esc(v.email || "no email")} · ${esc(v.source.replace("_", " "))}${v.previous_gmt_relationship ? " · previous GMT vendor" : ""}</div>${(() => { const c = (v.profile || {}).companies_house; return c && c.company_number ? `<div class="small">${badge(c.status === "active" ? "UK company verified" : "Company " + c.status, c.status === "active" ? "green" : "red")} <span class="muted">No. ${esc(c.company_number)}</span></div>` : ""; })()}</td>
   <td>${badge(v.status)}</td><td><strong>${v.total_score.toFixed(0)}</strong><div class="bar"><div style="width:${v.total_score}%"></div></div></td>${CRIT.map((c) => `<td class="small">${v.scores[c] != null ? Math.round(v.scores[c]) : "n/a"}</td>`).join("")}
   <td class="small">${esc(v.missing_info.slice(0, 2).join(", "))}${v.missing_info.length > 2 ? "…" : ""}</td><td><button class="ghost sm" data-a="openVendor" data-id="${v.id}">${open ? "Hide" : "Evidence"}</button></td></tr>
-  ${open ? `<tr><td colspan="11"><div class="grid2"><div><h3>Why this score</h3><ul class="tight small">${Object.entries(v.score_basis).filter(([k]) => k[0] !== "_").map(([k, t]) => `<li><strong>${esc(k)}:</strong> ${esc(t)}</li>`).join("")}</ul>
+  ${open ? `<tr><td colspan="11"><div class="grid2"><div><h3>Due diligence</h3>${ddChecks(v.diligence)}<h3>Why this score</h3><ul class="tight small">${Object.entries(v.score_basis).filter(([k]) => k[0] !== "_").map(([k, t]) => `<li><strong>${esc(k)}:</strong> ${esc(t)}</li>`).join("")}</ul>
   <h3 style="margin-top:8px">Missing information</h3><ul class="tight small">${v.missing_info.map((m) => `<li>${esc(m)}</li>`).join("")}</ul>
   <h3 style="margin-top:8px">Contacts</h3><ul class="tight small">${v.contacts.map((c) => `<li>${esc(c.name)} ${esc(c.title || "")} ${esc(c.email || "")} ${esc(c.phone || "")}</li>`).join("")}${v.phone ? `<li>${esc(v.phone)}</li>` : ""}</ul>
   <div class="row" style="margin-top:8px"><label><input type="checkbox" data-a="vPrev" data-id="${v.id}" ${v.previous_gmt_relationship ? "checked" : ""}> Previous GMT relationship</label>
@@ -412,6 +417,9 @@ const quoteForm = (v) => !v ? "" : `<div class="card" style="border-color:var(--
   <div class="col"><label class="small">Warranty (months)<input id="q-war" type="number" min="1" value="${v.warranty_months ?? ""}">${srcNote(v, "warranty_months")}</label><label class="small">Running cost per year (energy, consumables, maintenance)<input id="q-run" type="number" min="0" value="${v.annual_running_cost ?? ""}"></label>
   <label class="small">Years to compare over<input id="q-yrs" type="number" min="1" max="50" value="${v.lifetime_years ?? 10}"></label></div></div>
   <div class="row" style="margin-top:10px"><button data-a="saveFigures" data-v="${v.vendor_id}">Save as checked</button><button class="ghost" data-a="checkFigures" data-v="0">Cancel</button></div></div>`;
+const DD = { ok: ["checks passed", "ok"], review: ["needs a look", "warn"], blocked: ["blocked", "bad"] };
+const ddBadge = (d) => (d && d.status ? badge("Due diligence: " + DD[d.status][0], DD[d.status][1]) : "");
+const ddChecks = (d) => (!d || !d.checks ? "" : `<ul class="tight small">${d.checks.map((c) => `<li>${badge(c.result === "pass" ? "pass" : c.result === "fail" ? "fail" : c.result === "warn" ? "check" : "unknown", { pass: "ok", fail: "bad", warn: "warn" }[c.result] || "gray")} <strong>${esc(c.label)}:</strong> ${esc(c.detail)}</li>`).join("")}</ul>`);
 const PRIO_HELP = { balanced: "Even mix of fit, price, delivery and reputation", lowest_price: "Price counts most", fastest_delivery: "Delivery time counts most", lowest_risk: "Proven suppliers and technical fit count most" };
 TAB.Compare = async (p) => {
   const [c, pr] = await Promise.all([api(`/projects/${p.id}/comparison`), api(`/projects/${p.id}/priorities`)]);
@@ -424,7 +432,7 @@ TAB.Compare = async (p) => {
     ["Lifetime cost", (v) => (v.lifetime_cost ? `<strong>${money(v.lifetime_cost, v.currency)}</strong><div class="small muted">over ${v.lifetime_years} years</div>` : '<span class="muted">add running cost</span>')],
     ["Figures", (v) => `<button class="ghost sm" data-a="checkFigures" data-v="${v.vendor_id}">Check / edit</button>`], ["Delivery", (v) => (v.delivery_days ? v.delivery_days + " days" : "n/a")],
     ["Warranty", (v) => (v.warranty_months ? v.warranty_months + " months" : "n/a")], ["Certifications", (v) => esc((v.certifications || []).join(", ") || "n/a")], ["Payment terms", (v) => esc(v.payment_terms || "n/a")],
-    ["Non-negotiables", (v) => badge(v.compliant ? "all met / no failure" : "FAILS", v.compliant ? "ok" : "bad")], ["Previous GMT vendor", (v) => (v.previous_relationship ? "Yes" : "No")],
+    ["Due diligence", (v) => ddBadge(v.diligence) + ddChecks(v.diligence)], ["Non-negotiables", (v) => badge(v.compliant ? "all met / no failure" : "FAILS", v.compliant ? "ok" : "bad")], ["Previous GMT vendor", (v) => (v.previous_relationship ? "Yes" : "No")],
     ["Pros", (v) => li(v.pros)], ["Cons", (v) => li(v.cons)], ["Risks / open items", (v) => li(v.risks)]];
   return `${prios}<div class="card"><h2>AI recommendation</h2><p>${esc(c.recommendation.summary)}</p>
   <button class="ghost" data-a="researchRep">Research public reputation of the shortlist</button>
@@ -534,6 +542,8 @@ const ACT = {
     const r = await api(`/projects/${pid()}/lots/split`, "POST", { lots, shared_ids: lp.shared_ids });
     S.tmp.lots = null; location.hash = ""; setTimeout(() => flash(`Created ${r.lots.length} lots in “${r.package}”.`, "ok"), 80);
   },
+  approvedAdd: async () => { if (val("ap-name").trim().length < 2) throw new Error("Enter the company name."); await api("/approved-suppliers", "POST", { name: val("ap-name").trim(), website: val("ap-web").trim() }); render(true); },
+  approvedDel: async (el) => { await api(`/approved-suppliers/${el.dataset.id}`, "DELETE"); render(true); },
   priority: async (el) => { await api(`/projects/${pid()}/priorities`, "PUT", { preset: el.dataset.k }); flash("Suppliers re-ranked.", "ok"); },
   rescore: async () => { await api(`/projects/${pid()}/vendors/rescore`, "POST"); render(true); },
   gmail: async () => { const r = await api(`/projects/${pid()}/outreach/connect-gmail`, "POST", { address: val("gmail"), api_key: val("gmail-key") }); flash(r.simulated ? "Connected in SIMULATED mode (no client Maton key saved, nothing will really be sent)." : "Connected: " + r.address, "ok"); render(true); },
@@ -577,6 +587,11 @@ document.addEventListener("drop", (e) => { const dz = e.target.closest(".dz"); i
 
 async function handleFiles(kind, files) {
   try {
+    if (kind === "approved") {
+      const r = await upload("/approved-suppliers/import", files[0]);
+      flash(`Added ${r.added} approved suppliers (${r.skipped} skipped). ${r.total} on the list.`, "ok");
+      return;
+    }
     if (kind === "start") {  // one drop: create the purchase from the file name, read the spec, open the new purchase
       const f = files[0]; if (!f) return;
       flash("Reading your specification…");

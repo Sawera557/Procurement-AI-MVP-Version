@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from .. import audit, llm
 from ..models import Project, Requirement, Vendor
-from . import vendor_quality
+from . import diligence, vendor_quality
 from .compliance import evaluate_vendor_compliance, merged_response_data, price_gbp
 
 WEIGHTS = {"technical": 0.30, "cost": 0.25, "delivery": 0.15, "reputation": 0.20, "relationship": 0.10}
@@ -221,9 +221,10 @@ def score_vendors(db: Session, project: Project, reshortlist: bool = True) -> li
         rep, rep_reason, rep_missing = _reputation(v)
         basis["reputation"] = rep_reason
         missing += rep_missing
-        rel = 100.0 if v.previous_gmt_relationship else 40.0
+        approved = diligence.match_approved(db, v)
+        rel = 100.0 if (v.previous_gmt_relationship or approved) else 40.0
         basis["relationship"] = ("Previous GMT business relationship. " + v.relationship_notes) if v.previous_gmt_relationship \
-            else "No previous GMT relationship recorded"
+            else "On GMT's approved supplier list" if approved else "No previous GMT relationship recorded"
         if not v.email and not any(c.get("email") for c in v.contacts or []):
             missing.append("contact email")
 
@@ -233,6 +234,14 @@ def score_vendors(db: Session, project: Project, reshortlist: bool = True) -> li
         scores = {"technical": t, "cost": round(cost, 1), "delivery": round(deliv, 1),
                   "reputation": rep, "relationship": rel}
         total = sum(scores[k] * w for k, w in weights_for(project).items())
+        dd = diligence.screen(db, v, d.get("certifications"))
+        v.diligence = dd
+        if dd["status"] == "blocked":  # sanctions / watch-list / registry failure: never ranks well, and the manager is told why
+            total = min(total, 40.0)
+            basis["diligence"] = "Due diligence BLOCKED: " + "; ".join(c["detail"] for c in dd["checks"] if c["result"] == "fail")
+            missing.append("due diligence: blocked, see checks")
+        elif dd["status"] == "review":
+            basis["diligence"] = "Due diligence needs a look: " + "; ".join(c["detail"] for c in dd["checks"] if c["result"] == "warn")
         comp = evaluate_vendor_compliance(db, v)
         fails = [c["text"] for c in comp.values() if c["result"] == "fail"]
         if fails:

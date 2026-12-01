@@ -86,6 +86,9 @@ def check_can_send(db: Session, project: Project, email: OutreachEmail, *, auto_
     vendor = db.get(Vendor, email.vendor_id)
     if not vendor or vendor.project_id != project.id:
         raise GuardrailError("vendor does not belong to this project")
+    if (vendor.diligence or {}).get("status") == "blocked":
+        why = "; ".join(c["detail"] for c in vendor.diligence["checks"] if c["result"] == "fail")
+        raise GuardrailError(f"{vendor.name} failed GMT's due-diligence screen ({why})")
     if not project.gmail_connected:
         raise GuardrailError("Gmail is not connected for this project")
     if email.kind == "outreach":

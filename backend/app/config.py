@@ -83,6 +83,12 @@ class Settings(BaseSettings):
     nuextract_api_key: str = ""
     nuextract_base_url: str = "https://nuextract.ai"  # NuExtract cloud platform (preferred over nuextract_url)
 
+    # Due diligence screen (GMT policy; comma-separated, case-insensitive)
+    blocked_countries: str = "russia,belarus,iran,north korea,syria,cuba,myanmar"  # never contact: sanctions / embargo regimes
+    review_countries: str = "china,turkey,united arab emirates,india,pakistan"  # allowed, but flagged for a human look
+    watchlist_names: str = ""  # companies GMT must not deal with (internal watch list), matched against supplier names
+    baseline_certifications: str = ""  # e.g. "ISO 9001,CE": a quoted supplier offering none of these is flagged
+
     # Outreach pacing (seconds between messages)
     send_delay_min: float = 2.0
     send_delay_max: float = 3.0

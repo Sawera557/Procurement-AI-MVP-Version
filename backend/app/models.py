@@ -140,6 +140,7 @@ class Vendor(Base):
     country: Mapped[str] = mapped_column(String(80), default="")
     company_type: Mapped[str] = mapped_column(String(40), default="")  # manufacturer|distributor|service|directory|unknown
     qualification: Mapped[dict] = mapped_column(JSON, default=dict)  # {status, score, reasons[], matched[]}
+    diligence: Mapped[dict] = mapped_column(JSON, default=dict)  # {status: ok|review|blocked, checks[]}; see services/diligence.py
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     evidence: Mapped[list["VendorEvidence"]] = relationship(cascade="all, delete-orphan", lazy="selectin")
@@ -300,4 +301,16 @@ class ProcessedMarker(Base):
     __tablename__ = "processed_markers"
     id: Mapped[int] = mapped_column(primary_key=True)
     key: Mapped[str] = mapped_column(String(300), unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ApprovedSupplier(Base):
+    """GMT's own approved-vendor list. A supplier on it is flagged and scored as a known relationship."""
+    __tablename__ = "approved_suppliers"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(300))
+    domain: Mapped[str] = mapped_column(String(200), default="", index=True)
+    email: Mapped[str] = mapped_column(String(200), default="")
+    categories: Mapped[str] = mapped_column(String(300), default="")
+    notes: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
