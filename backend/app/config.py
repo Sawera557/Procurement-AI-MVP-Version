@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     supabase_bucket: str = "procurement-files"
     upload_dir: str = "./data/uploads"
     checkpoint_sqlite_path: str = "./data/checkpoints.sqlite"  # used only when DATABASE_URL is sqlite
+    run_migrations: bool = False  # true: start-up applies Alembic migrations instead of create_all (set in production)
     cors_origins: str = "http://localhost:3000"
     api_token: str = ""  # if set, API requires "Authorization: Bearer <token>"
     legal_token: str = ""  # if set, legal decisions require this token

@@ -49,6 +49,10 @@ def session_scope():
 def init_db():
     from . import models  # noqa: F401
 
+    if _s.run_migrations:  # production: versioned, reviewable schema changes (python -m app.migrate new "msg" writes one)
+        from .migrate import upgrade
+        upgrade()
+        return
     Base.metadata.create_all(engine)
     _add_missing_columns()
 

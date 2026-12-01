@@ -13,6 +13,8 @@ services:
         fromDatabase: { name: gmt-procure-db, property: connectionString }
       - key: DEV_MODE
         value: "false"
+      - key: RUN_MIGRATIONS
+        value: "true"
       - key: ENABLE_SCHEDULER
         value: "true"
       - key: REQUIRE_LEGAL_ACT_CONFIRMATION
