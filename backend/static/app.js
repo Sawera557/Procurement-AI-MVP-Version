@@ -1,5 +1,5 @@
 "use strict";
-/* Your Procurement Partner dashboard - vanilla JS, served by FastAPI at "/". API is same-origin under /api. */
+/* GMT Procurement dashboard - vanilla JS, served by FastAPI at "/". API is same-origin under /api. */
 const $ = (s, e = document) => e.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const tok = { get api() { return localStorage.gmt_api || ""; }, get legal() { return localStorage.gmt_legal || ""; } };
@@ -40,12 +40,25 @@ async function upload(path, file, fields = {}) {
   return r.json();
 }
 
-const loginCard = (note) => `<div class="home"><div class="row topbar"><div class="brand"><span class="logo">P</span><strong>Your Procurement Partner</strong></div></div>
-  <div class="card hero-lg"><h1>Welcome back</h1><p class="muted">Enter your access token to open your procurement workspace.</p>
-  ${note ? banner(esc(note), "warn") : ""}
-  <div class="row"><input id="tok-in" type="password" autocomplete="current-password" placeholder="Access token" style="flex:1"><button class="lg" data-a="saveTok">Sign in</button></div></div></div>`;
+const ICON = {
+  supplier: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21V8l9-5 9 5v13"/><path d="M9 21v-6h6v6"/></svg>',
+  mail: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>',
+  inbox: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13h5l1.5 3h5L16 13h5"/><path d="M5 5h14l2 8v6H3v-6z"/></svg>',
+  mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
+  chat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.7 7L4 20l1.1-4.6A8 8 0 1 1 21 12z"/></svg>',
+};
+const brandMark = (sub) => `<span class="logo" aria-hidden="true">GMT</span><div><strong>GMT Procurement</strong>${sub ? `<div class="small muted">${sub}</div>` : ""}</div>`;
+const stageLabel = (st) => (STEPS.find((x) => x.stage === st) || {}).label || st;
+const fmtDate = (d) => (d ? new Date(String(d).slice(0, 10) + "T00:00:00").toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "");
 
-const S = { pid: null, tab: "Overview", msg: null, tmp: {}, busy: false };
+const loginCard = (note) => `<div class="login"><div class="brand" style="margin-bottom:22px">${brandMark("Sourcing workspace")}</div>
+  <div class="card"><h1>Sign in</h1><p class="muted" style="margin:0 0 16px">Enter the access token your administrator gave you to open the workspace.</p>
+  ${note ? banner(esc(note), "warn") : ""}
+  <label for="tok-in" class="small">Access token</label>
+  <div class="row" style="margin-top:6px;flex-wrap:nowrap"><div class="pw"><input id="tok-in" type="password" autocomplete="current-password" placeholder="Paste your token" autofocus><button type="button" data-a="showTok">Show</button></div><button data-a="saveTok">Sign in</button></div>
+  <p class="hint">Lost your token? Ask the person who runs this workspace for a new one.</p></div></div>`;
+
+const S = { pid: null, tab: "Overview", msg: null, tmp: {}, busy: false, chatOff: localStorage.gmt_chat_off === "1", chatOpen: false };
 const flash = (text, c = "info") => { const m = (S.msg = { text, c }); render(true); setTimeout(() => { if (S.msg === m) { S.msg = null; render(false); } }, 9000); };
 const dropzone = (id, label) => `<div class="dz" data-drop="${id}"><strong>${label}</strong></div>`;
 const val = (id) => ($("#" + id) ? $("#" + id).value : "");
@@ -88,7 +101,7 @@ async function render(force) {
     const sc = window.scrollY, ds = ($(".drawer-body") || {}).scrollTop || 0;
     const animKey = `${S.pid}|${S.drawer}|${S.popKey}`;
     const same = S.lastAnim === animKey; S.lastAnim = animKey; S.lastHtml = html;
-    $("#app").className = (S.pid ? "shell" : "wrap") + (same ? " still" : "");  // entrance animations only the first time something appears
+    $("#app").className = (S.pid ? "shell" + (S.chatOff ? " nochat" : "") + (S.chatOpen ? " chat-open" : "") : "wrap") + (same ? " still" : "");  // entrance animations only the first time something appears
     $("#app").innerHTML = html;
     window.scrollTo(0, sc);
     const c = $(".chat"); if (c) c.scrollTop = c.scrollHeight;
@@ -96,69 +109,80 @@ async function render(force) {
     if (S.pid && S.guide) voiceAutoAdvance(S.guide);
   } catch (e) {
     $("#app").className = "wrap";
-    $("#app").innerHTML = e.status === 401 ? loginCard(tok.api ? "That access token was not accepted. Please try again." : "") : banner("Error: " + esc(e.message), "err");
+    $("#app").innerHTML = e.status === 401 ? loginCard(tok.api ? "That access token was not accepted. Please try again." : "")
+      : `<div class="login"><div class="card"><h1>Something went wrong</h1><p class="muted">${esc(e.message)}</p><div class="row"><button data-a="retry">Try again</button><a href="#/">Back to all purchases</a></div></div></div>`;
   } finally { rendering = false; }
 }
 setInterval(() => render(false), 5000);
 
 const todayCard = (rows) => {
   const hot = rows.filter((r) => r.urgency <= 3).slice(0, 6);
-  if (!hot.length) return rows.length ? `<div class="card"><h3 style="margin:0">Today</h3><p class="small muted" style="margin:6px 0 0">Nothing needs you right now. I am watching the replies.</p></div>` : "";
+  if (!hot.length) return rows.length ? `<div class="card"><h3 style="margin:0">Needs your attention</h3><p class="small muted" style="margin:6px 0 0">Nothing needs your attention right now. Replies are being watched.</p></div>` : "";
   const why = (r) => [r.pending_approvals ? badge(`${r.pending_approvals} to approve`, "warn") : "", r.overdue ? badge(`deadline passed ${-r.days_left} day(s) ago`, "bad") : r.days_left != null && r.days_left <= 3 ? badge(r.days_left === 0 ? "due today" : `due in ${r.days_left} day(s)`, "warn") : "",
     r.chasers_due ? badge(`${r.chasers_due} supplier(s) gone quiet`, "gray") : ""].join(" ");
-  return `<div class="card"><h3 style="margin:0 0 8px">Today: ${hot.length} thing${hot.length > 1 ? "s" : ""} need${hot.length > 1 ? "" : "s"} you</h3>${hot.map((r) => `<div class="row" style="padding:8px 0;border-top:1px solid var(--line)"><div style="flex:1"><a href="#/p/${r.id}"><strong>${esc(r.name)}</strong></a> <span class="small muted">${esc(r.stage_label)}</span><div style="margin-top:3px">${why(r)}</div>${r.pending_titles.length ? `<div class="small muted">${esc(r.pending_titles[0])}</div>` : ""}</div>${r.chasers_due ? `<button class="ghost sm" data-a="chase" data-id="${r.id}">Draft chasers</button>` : ""}<a class="small" href="#/p/${r.id}">Open</a></div>`).join("")}</div>`;
+  return `<div class="card"><h3 style="margin:0 0 8px">Needs your attention <span class="muted small">(${hot.length})</span></h3>${hot.map((r) => `<div class="row" style="padding:8px 0;border-top:1px solid var(--line)"><div style="flex:1"><a href="#/p/${r.id}"><strong>${esc(r.name)}</strong></a> <span class="small muted">${esc(r.stage_label)}</span><div style="margin-top:3px">${why(r)}</div>${r.pending_titles.length ? `<div class="small muted">${esc(r.pending_titles[0])}</div>` : ""}</div>${r.chasers_due ? `<button class="ghost sm" data-a="chase" data-id="${r.id}">Draft chasers</button>` : ""}<a class="small" href="#/p/${r.id}">Open</a></div>`).join("")}</div>`;
 };
-const pcard = (p) => { const i = Math.max(0, STEPS.findIndex((s) => s.stage === p.stage)); return `<div class="pcard"><a class="plink" href="#/p/${p.id}">
-    <div class="row"><strong>${esc(p.name)}</strong> ${badge("GMT-P" + p.id, "")}${p.pending_approvals ? badge("needs you", "warn") : p.stage === "closed" ? badge("completed", "ok") : ""}</div>
-    <div class="small muted">${esc(p.status)}${p.rfq_deadline ? ` · quotes due ${esc(String(p.rfq_deadline).slice(0, 10))}` : ""}</div><div class="bar" style="margin-top:8px"><div style="width:${Math.round(((i + 1) / STEPS.length) * 100)}%"></div></div>
-    <div class="small muted" style="margin-top:4px">Step ${i + 1} of ${STEPS.length}: ${esc(STEPS[i].label)}</div></a>
-    ${projActions(p)}</div>`; };
 const gbp = (n) => "£" + Math.round(n).toLocaleString();
-const packageBlocks = (projects) => {
+const rowMenu = (p) => `<details class="menu"><summary aria-label="Actions for ${esc(p.name)}">Actions <span aria-hidden="true">▾</span></summary><div class="menu-list">
+  <a href="#/p/${p.id}" style="padding:7px 10px;color:var(--ink)">Open</a>
+  <button data-a="editProject" data-id="${p.id}" data-name="${esc(p.name)}">Rename</button>
+  <button data-a="setDeadline" data-id="${p.id}" data-d="${p.rfq_deadline ? String(p.rfq_deadline).slice(0, 10) : ""}">Set quote deadline</button>
+  <button data-a="setPackage" data-id="${p.id}" data-pkg="${esc(p.package || "")}">Change package</button>
+  ${p.stage === "closed" ? "" : `<button data-a="completeProject" data-id="${p.id}">Mark as complete</button>`}<hr>
+  <button class="dangerous" data-a="deleteProject" data-id="${p.id}" data-name="${esc(p.name)}">Delete…</button></div></details>`;
+const stageBadge = (p) => { const i = Math.max(0, STEPS.findIndex((s) => s.stage === p.stage)); return `${badge(stageLabel(p.stage), p.stage === "closed" ? "ok" : "")}<div class="progress" style="margin-top:6px" role="progressbar" aria-valuemin="0" aria-valuemax="${STEPS.length}" aria-valuenow="${i + 1}" aria-label="Step ${i + 1} of ${STEPS.length}"><div style="width:${Math.round(((i + 1) / STEPS.length) * 100)}%"></div></div>`; };
+const prow = (p, lot, master) => { const late = p.rfq_deadline && new Date(String(p.rfq_deadline).slice(0, 10)) < new Date(new Date().toDateString());
+  return `<tr class="${lot ? "lot" : ""}"><td><a class="pname" href="#/p/${p.id}">${esc(p.name)}</a><div class="small muted">GMT-P${p.id}${master ? " · full specification" : ""}</div></td>
+  <td>${stageBadge(p)}</td><td class="small" style="max-width:340px"><span class="clamp2" title="${esc(p.next_step || p.status)}">${esc(p.next_step || p.status)}</span></td>
+  <td class="small">${p.rfq_deadline ? (late && p.stage !== "closed" ? badge("Overdue · " + fmtDate(p.rfq_deadline), "bad") : esc(fmtDate(p.rfq_deadline))) : '<span class="muted">Not set</span>'}</td>
+  <td class="num">${p.best_price_gbp ? gbp(p.best_price_gbp) : '<span class="muted">No quote yet</span>'}</td>
+  <td>${p.pending_approvals ? badge(p.pending_approvals + " to approve", "warn") : p.stage === "closed" ? badge("Complete", "ok") : '<span class="muted">-</span>'}</td><td style="text-align:right">${rowMenu(p)}</td></tr>`; };
+const purchasesTable = (projects) => {
   const groups = {};
   projects.forEach((p) => (groups[p.package || ""] = groups[p.package || ""] || []).push(p));
-  const names = Object.keys(groups).filter(Boolean).sort();
-  const pkg = (name) => { const master = groups[name].find((l) => l.name === name && groups[name].length > 1), lots = groups[name].filter((l) => l !== master), priced = lots.filter((l) => l.best_price_gbp), total = priced.reduce((a, l) => a + l.best_price_gbp, 0), need = lots.filter((l) => l.pending_approvals).length;
-    return `<div class="card pkg"><div class="row"><h2 style="margin:0">${esc(name)}</h2>${badge(lots.length + " lot" + (lots.length > 1 ? "s" : ""), "gray")}${need ? badge(need + " need you", "warn") : ""}${master ? `<a class="small" href="#/p/${master.id}">Full specification</a>` : ""}<span class="right"></span><button class="ghost sm" data-a="addLot" data-pkg="${esc(name)}">Add a lot</button></div>
-    <p class="small muted" style="margin:6px 0 10px">${priced.length ? `Package total so far <strong>${gbp(total)}</strong> from ${priced.length} of ${lots.length} lots quoted (selected or cheapest compliant-looking quote per lot).` : "No lot has a quote yet."}</p>
-    <div class="plist">${lots.map(pcard).join("")}</div></div>`; };
-  const single = groups[""] || [];
-  return names.map(pkg).join("") + (single.length ? `<h3 class="sect">${names.length ? "Single purchases" : "Your purchases"}</h3><div class="plist">${single.map(pcard).join("")}</div>` : "");
+  const names = Object.keys(groups).filter(Boolean).sort(), single = groups[""] || [];
+  const head = '<thead><tr><th>Purchase</th><th>Stage</th><th>Next step</th><th>Quotes due</th><th>Best quote</th><th>Approvals</th><th></th></tr></thead>';
+  const pkg = (name) => { const master = groups[name].find((l) => l.name === name && groups[name].length > 1), lots = groups[name].filter((l) => l !== master), priced = lots.filter((l) => l.best_price_gbp), total = priced.reduce((a, l) => a + l.best_price_gbp, 0);
+    return `<tr class="grouphead"><td colspan="7"><div class="row"><strong>${esc(name)}</strong>${badge(lots.length + " lot" + (lots.length > 1 ? "s" : ""), "gray")}${master ? `<a class="small" href="#/p/${master.id}">Full specification</a>` : ""}
+      <span class="small muted">${priced.length ? `Package total so far <strong>${gbp(total)}</strong> (${priced.length} of ${lots.length} lots quoted)` : "No lot has a quote yet"}</span><span class="right"></span><button class="ghost sm" data-a="addLot" data-pkg="${esc(name)}">Add a lot</button></div></td></tr>${lots.map((l) => prow(l, true)).join("")}`; };
+  return `<div class="ptable"><table>${head}<tbody>${names.map(pkg).join("")}${single.map((p) => prow(p, false)).join("")}</tbody></table></div>`;
 };
+const startCard = () => `<div class="card hero-lg" id="start"><h2 style="margin:0 0 4px">Start a purchase</h2><p class="muted" style="margin:0 0 14px">Drop the technical specification and the requirements are read for you, or name the purchase and add documents later. You approve every email and every decision.</p>
+    ${dropzone("start", "Drop the specification here (PDF, Word or Excel)")}
+    <p class="muted small" style="text-align:center;margin:10px 0 6px">or</p>
+    <div class="row" style="flex-wrap:nowrap"><input id="np-name" aria-label="Purchase name" style="flex:1" placeholder="Name of the purchase, e.g. Biomethane compressor package"><input id="np-pkg" aria-label="Package" style="width:220px" placeholder="Package (optional)" title="Group several lots of one big purchase"><button class="lg" data-a="createProject">Create</button></div></div>`;
 
 async function homePage() {
   const [projects, health, approved, pipe] = await Promise.all([api("/projects"), api("/health"), api("/approved-suppliers"), api("/pipeline")]);
   const ents = Object.entries(health.integrations), live = ents.filter(([, v]) => v).length;
   const integ = ents.map(([k, v]) => badge(`${k.replace("_", " ")}: ${v ? "live" : "off"}`, v ? "ok" : "gray")).join(" ");
+  const open = projects.filter((p) => p.stage !== "closed").length, need = projects.filter((p) => p.pending_approvals).length,
+    quotes = pipe.reduce((a, r) => a + (r.responded || 0), 0), due = pipe.filter((r) => r.overdue || (r.days_left != null && r.days_left <= 7)).length;
   return `<div class="home">
-  <div class="row topbar"><div class="brand"><span class="logo">P</span><strong>Your Procurement Partner</strong></div><span class="right"></span>${micTop()}</div>
+  <div class="row topbar"><a class="brand" href="#/">${brandMark("Sourcing workspace")}</a><span class="right"></span>${micTop()}</div>
   ${S.msg ? banner(esc(S.msg.text), S.msg.c) : ""}
-  <div class="card hero-lg"><h1>Source the right supplier, with confidence.</h1><p class="muted" style="margin:-4px 0 14px">Name your purchase and your Procurement Partner will take it from specification to contract, with you approving every decision.</p>
-    ${dropzone("start", "Drop your specification here to start (PDF, Word or Excel)")}
-    <p class="muted small" style="text-align:center;margin:10px 0 6px">or just name it</p>
-    <div class="row"><input id="np-name" style="flex:1" placeholder="Name your purchase, e.g. Biomethane compressor package"><input id="np-pkg" style="width:230px" placeholder="Package (optional)" title="Group several lots of one big purchase"><button class="lg" data-a="createProject">Get started</button></div>
-</div>
+  <div class="row" style="margin-bottom:16px"><div><h1 style="margin:0">Purchases</h1><p class="muted" style="margin:2px 0 0">Everything in progress, what needs you, and what has been quoted.</p></div><span class="right"></span>${projects.length ? '<button data-a="newPurchase">New purchase</button>' : ""}</div>
+  ${projects.length ? `<div class="stats"><div class="stat"><div class="k">Open purchases</div><div class="v">${open}</div></div><div class="stat"><div class="k">Awaiting your approval</div><div class="v ${need ? "warn" : ""}">${need}</div></div>
+    <div class="stat"><div class="k">Quotes received</div><div class="v">${quotes}</div></div><div class="stat"><div class="k">Due within 7 days or overdue</div><div class="v ${due ? "bad" : ""}">${due}</div></div></div>` : ""}
+  ${!projects.length || S.tmp.newOpen ? startCard() : ""}
   ${todayCard(pipe)}
-  ${projects.length ? packageBlocks(projects) : ""}
+  ${projects.length ? `<h3 class="sect">All purchases</h3>${purchasesTable(projects)}` : ""}
   <details class="foot"><summary>Connections (${live} of ${ents.length} live)</summary><div class="pill-row" style="margin-top:8px">${integ}</div>
   <button class="ghost sm" data-a="tokens">Access tokens</button></details>
   <details class="foot"><summary>GMT approved suppliers (${approved.length})</summary>
   <p class="small muted" style="margin:8px 0">Suppliers on this list are flagged and count as a known relationship when ranking. Import a CSV with columns name, website, email, notes.</p>
   ${dropzone("approved", "Drop your approved supplier list (CSV)")}
-  <div class="row" style="margin-top:8px"><input id="ap-name" placeholder="Company" style="flex:2"><input id="ap-web" placeholder="Website" style="flex:2"><button class="ghost sm" data-a="approvedAdd">Add</button></div>
-  <div class="pill-row" style="margin-top:8px">${approved.map((a) => `<span class="badge ok">${esc(a.name)} <span style="cursor:pointer" data-a="approvedDel" data-id="${a.id}" title="Remove">×</span></span>`).join(" ") || '<span class="small muted">No approved suppliers yet.</span>'}</div></details></div>`;
+  <div class="row" style="margin-top:8px"><input id="ap-name" aria-label="Company" placeholder="Company" style="flex:2"><input id="ap-web" aria-label="Website" placeholder="Website" style="flex:2"><button class="ghost sm" data-a="approvedAdd">Add</button></div>
+  <div class="pill-row" style="margin-top:8px">${approved.map((a) => `<span class="badge ok">${esc(a.name)} <span style="cursor:pointer" data-a="approvedDel" data-id="${a.id}" title="Remove" role="button" aria-label="Remove ${esc(a.name)}">×</span></span>`).join(" ") || '<span class="small muted">No approved suppliers yet.</span>'}</div></details></div>`;
 }
 
-const projActions = (p) => `<div class="pactions"><button class="ghost sm" data-a="editProject" data-id="${p.id}" data-name="${esc(p.name)}">Edit</button><button class="ghost sm" data-a="setDeadline" data-id="${p.id}" data-d="${p.rfq_deadline ? String(p.rfq_deadline).slice(0, 10) : ""}">Deadline</button><button class="ghost sm" data-a="setPackage" data-id="${p.id}" data-pkg="${esc(p.package || "")}">Package</button>${p.stage === "closed" ? "" : `<button class="ghost sm ok-t" data-a="completeProject" data-id="${p.id}">Completed</button>`}<button class="ghost sm del" data-a="deleteProject" data-id="${p.id}" data-name="${esc(p.name)}">Delete</button></div>`;
-const micTop = () => `<button class="mic-top ${V.on ? "on" : ""}" data-a="voice" title="${V.supported ? "Talk to your Procurement Partner" : "Voice needs Chrome or Edge"}"><span class="mi">🎙</span><span>${V.on ? (V.speaking ? "Speaking" : V.busy ? "Thinking" : V.listening ? "Listening" : "Voice on") : "Talk"}</span></button>`;
-
-function humanize(a) {
-  const m = { project_created: "Project started", document_uploaded: "Document added", requirements_extracted: "Requirements read", vendors_discovered: "Suppliers found", vendor_list_imported: "Supplier list imported",
-    email_sent: "Email sent to a supplier", outreach_drafted: "Supplier emails drafted", approval_requested: "Asked for your decision", approval_decided: "Decision recorded", contract_analyzed: "Contract checked",
-    manager_notified: "Emailed you an update", owner_notified: "Emailed you an update", vendor_response_extracted: "Quote received and read", contract_sent_to_legal: "Review sent to legal" };
-  return m[a.action] || a.action.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase());
-}
-
+const projActions = (p) => `<details class="menu"><summary>Actions <span aria-hidden="true">▾</span></summary><div class="menu-list">
+  <button data-a="editProject" data-id="${p.id}" data-name="${esc(p.name)}">Rename</button>
+  <button data-a="setDeadline" data-id="${p.id}" data-d="${p.rfq_deadline ? String(p.rfq_deadline).slice(0, 10) : ""}">Set quote deadline</button>
+  <button data-a="setPackage" data-id="${p.id}" data-pkg="${esc(p.package || "")}">Change package</button>
+  ${p.stage === "closed" ? "" : `<button data-a="completeProject" data-id="${p.id}">Mark as complete</button>`}<hr>
+  <button class="dangerous" data-a="deleteProject" data-id="${p.id}" data-name="${esc(p.name)}">Delete…</button></div></details>`;
+const micTop = () => `<button class="mic-top ${V.on ? "on" : ""}" data-a="voice" title="${V.supported ? "Speak to the assistant" : "Voice needs Chrome or Edge"}"><span class="mi">${ICON.mic}</span><span>${V.on ? (V.speaking ? "Speaking" : V.busy ? "Thinking" : V.listening ? "Listening" : "Voice on") : "Voice"}</span></button>`;
 async function projectPage() {
   const [p, g, vs, resp, aud, chatMsgs, emails] = await Promise.all([api(`/projects/${S.pid}`), api(`/projects/${S.pid}/guide`), api(`/projects/${S.pid}/vendors`),
     api(`/projects/${S.pid}/responses`), api(`/projects/${S.pid}/audit?limit=40`), api(`/projects/${S.pid}/chat`), api(`/projects/${S.pid}/emails`)]);
@@ -181,9 +205,9 @@ async function projectPage() {
       <button class="pop-x" data-a="popClose" aria-label="Dismiss">✕</button></div>`;
   return `
   <aside class="rail">
-    <a class="brand" href="#/"><span class="logo">P</span><div><strong>Your Procurement Partner</strong><div class="small muted">AI procurement employee</div></div></a>
-    <div class="me"><div class="avatar"><span class="dot ${pend.length ? "wait" : closed ? "done" : "work"}"></span>P</div>
-      <div><div class="small muted">${pend.length ? "Waiting for you" : closed ? "Finished" : "Working on it"}</div><div class="me-status">${esc(p.status)}</div></div></div>
+    <a class="brand" href="#/">${brandMark("Sourcing workspace")}</a>
+    <div class="me ${pend.length ? "wait" : closed ? "done" : "work"}">
+      <div><div class="small muted">${pend.length ? "Awaiting your decision" : closed ? "Completed" : "In progress"}</div><div class="me-status">${esc(p.status)}</div></div></div>
     <div class="steps">${STEPS.map((s, i) => { const st = closed || i < cur ? "done" : i === cur ? "cur" : "todo"; return `<button class="step ${st}" data-a="openStep" data-i="${i}">
       <span class="ico">${st === "done" ? "✓" : i + 1}</span><span><span class="sl">${s.label}</span></span></button>`; }).join("")}</div>
     <div class="rail-foot"><button class="linkbtn" data-a="tab" data-t="Audit">History</button><button class="linkbtn" data-a="tokens">Access</button></div>
@@ -191,29 +215,31 @@ async function projectPage() {
 
   <main class="center">
     <div class="topline"><a href="#/" class="back">← All purchases</a><span class="right"></span>${micTop()}</div>
-    <div class="ptitle-row"><h1 class="ptitle">${esc(p.name)} <span class="muted" style="font-size:14px" title="Mention this ID in any email to the AI to ask about this project">GMT-P${p.id}</span></h1>${projActions(p)}</div>
+    <div class="ptitle-row"><h1 class="ptitle">${esc(p.name)}<span class="pid" title="Mention this ID in any email to ask about this purchase">GMT-P${p.id}</span></h1>${projActions(p)}</div>
+    <div class="pmeta">${badge(stageLabel(p.stage), closed ? "ok" : "")}${p.package ? badge("Package: " + p.package, "gray") : ""}${p.rfq_deadline ? badge("Quotes due " + fmtDate(p.rfq_deadline), "gray") : ""}${pend.length ? badge(pend.length + " awaiting your approval", "warn") : ""}</div>
     ${S.msg ? banner(esc(S.msg.text), S.msg.c) : ""}
     ${p.legal_act_status === "unconfirmed" && p.legal_act_gate ? banner("Legal must confirm the Procurement Act 2023 applies before suppliers can be contacted.", "warn") : ""}
     <div class="card hero2">
-      <div class="small eyebrow">${pend.length ? "I need your decision" : closed ? "Complete" : "Right now"} · Step ${cur + 1} of ${STEPS.length}</div>
+      <div class="small eyebrow">${pend.length ? "Needs your decision" : closed ? "Complete" : "Current step"} · Step ${cur + 1} of ${STEPS.length}</div>
       <h2 class="hq">${esc(g.title || p.status)}</h2>
       <p class="say">${esc(g.say)}</p>
       ${dz ? dropzone(dz[0], dz[1]) : ""}
       ${p.final_status ? banner(esc(p.final_status), "ok") : ""}
     </div>
     ${other.map((a) => approvalCard(a, p)).join("")}
-    <div class="chips"><div class="chip"><i>🏭</i><b>${vs.length}</b><span>suppliers</span></div><div class="chip"><i>✉️</i><b>${sent}</b><span>emails sent</span></div><div class="chip"><i>📥</i><b>${resp.length}</b><span>quotes in</span></div>
+    <div class="chips"><div class="chip"><i>${ICON.supplier}</i><div><b>${vs.length}</b><span>suppliers</span></div></div><div class="chip"><i>${ICON.mail}</i><div><b>${sent}</b><span>emails sent</span></div></div><div class="chip"><i>${ICON.inbox}</i><div><b>${resp.length}</b><span>quotes received</span></div></div>
       </div>
     ${popup}
   </main>
 
-  <aside class="assist">
-    <div class="a-head"><div class="avatar sm">P</div><div><strong>Your Procurement Partner</strong><div class="small muted">Chat</div></div></div>
-    <div class="chat">${chatMsgs.map((m) => `<div class="msg ${m.role}">${esc(m.content)}</div>`).join("")}</div>
-    <div class="a-in"><input id="chat-in" placeholder="Message your Procurement Partner…"><button data-a="chat">Send</button></div>
+  <aside class="assist" aria-label="Assistant">
+    <div class="a-head"><div><strong>Assistant</strong><div class="small muted">Ask about this purchase</div></div><span class="grow"></span><button data-a="hideChat" aria-label="Hide the assistant">Hide</button></div>
+    <div class="chat" role="log" aria-live="polite">${chatMsgs.length ? chatMsgs.map((m) => `<div class="msg ${m.role}">${esc(m.content)}</div>`).join("") : `<div class="empty-chat"><strong>How can I help?</strong>I can explain where this purchase stands, compare the quotes, or draft the next email.<div class="suggest"><button data-a="say" data-say="What is the status?">Where does this purchase stand?</button><button data-a="say" data-say="compare">Compare the quotes</button><button data-a="say" data-say="What do you need from me?">What do you need from me?</button></div></div>`}</div>
+    <div class="a-in"><input id="chat-in" aria-label="Message the assistant" placeholder="Ask or instruct…"><button data-a="chat">Send</button></div>
   </aside>
+  <button class="chat-open-btn" data-a="showChat">${ICON.chat} Assistant</button>
 
-  ${S.drawer ? `<div class="scrim" data-a="closeDrawer"></div><section class="drawer"><div class="drawer-head"><h2>${esc(TABLABEL[S.drawer])}</h2>
+  ${S.drawer ? `<div class="scrim" data-a="closeDrawer"></div><section class="drawer ${["Compare", "Vendors", "Responses"].includes(S.drawer) ? "wide" : ""}" role="dialog" aria-modal="true" aria-label="${esc(TABLABEL[S.drawer])}"><div class="drawer-head"><h2>${esc(TABLABEL[S.drawer])}</h2>
     <div class="dtabs">${tabsFor.map((t) => `<button class="${t === S.drawer ? "on" : ""}" data-a="tab" data-t="${t}">${TABLABEL[t]}</button>`).join("")}</div>
     <button class="x" data-a="closeDrawer" aria-label="Close">✕</button></div><div class="drawer-body">${drawer}</div></section>` : ""}`;
 }
@@ -228,7 +254,7 @@ TAB.Review = async (p) => {
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const V = { on: false, listening: false, speaking: false, busy: false, rec: null, supported: !!(SR && window.speechSynthesis) };
 function micLabel() {
-  document.querySelectorAll(".mic-top").forEach((b) => { b.classList.toggle("on", V.on); const l = b.lastElementChild; if (l) l.textContent = V.on ? (V.speaking ? "Speaking" : V.busy ? "Thinking" : V.listening ? "Listening" : "Voice on") : "Talk"; });
+  document.querySelectorAll(".mic-top").forEach((b) => { b.classList.toggle("on", V.on); const l = b.lastElementChild; if (l) l.textContent = V.on ? (V.speaking ? "Speaking" : V.busy ? "Thinking" : V.listening ? "Listening" : "Voice on") : "Voice"; });
 }
 const plain = (t) => String(t).replace(/_/g, " ").replace(/[`*#]/g, "").replace(/\s+/g, " ").trim();
 function speak(text, then) {
@@ -264,7 +290,7 @@ function startVoice() {
   if (!V.supported) { flash("Voice needs Chrome or Edge. You can still type to me.", "warn"); return; }
   V.on = true; render(true);
   S.guideKey = S.guide ? S.guide.key + S.guide.stage : undefined;
-  speak("Hi, I'm your Procurement Partner. I'll walk you through this. " + (S.guide ? S.guide.say : ""), listen);
+  speak("Hello, this is the GMT procurement assistant. I will walk you through this purchase. " + (S.guide ? S.guide.say : ""), listen);
 }
 function stopVoice() { V.on = false; micLabel(); V.busy = false; V.speaking = false; try { V.rec && V.rec.abort(); } catch (e) {} if (window.speechSynthesis) speechSynthesis.cancel(); }
 function voiceAutoAdvance(g) {  // a new question arrived (e.g. emails drafted): ask it out loud
@@ -447,6 +473,7 @@ const riskList = (a) => {
 const gateBadge = (g) => { const t = g ? g.pass + g.fail + g.unknown : 0; return !t ? '<span class="muted">no gates set</span>' : `<strong>${g.pass} of ${t}</strong> confirmed${g.fail ? " " + badge(g.fail + " not met", "bad") : ""}${g.unknown ? `<div class="small muted">${g.unknown} still open</div>` : ""}<button class="ghost sm" data-a="openGates" data-v="${S.curVendorId || ""}">Checklist</button>`; };
 const DD = { ok: ["checks passed", "ok"], review: ["needs a look", "warn"], blocked: ["blocked", "bad"] };
 const ddBadge = (d) => (d && d.status ? badge("Due diligence: " + DD[d.status][0], DD[d.status][1]) : "");
+const ddDetails = (d) => (!d || !d.checks ? "" : `<details class="small"><summary>${d.checks.length} checks</summary>${ddChecks(d)}</details>`);
 const ddChecks = (d) => (!d || !d.checks ? "" : `<ul class="tight small">${d.checks.map((c) => `<li>${badge(c.result === "pass" ? "pass" : c.result === "fail" ? "fail" : c.result === "warn" ? "check" : "unknown", { pass: "ok", fail: "bad", warn: "warn" }[c.result] || "gray")} <strong>${esc(c.label)}:</strong> ${esc(c.detail)}</li>`).join("")}</ul>`);
 const PRIO_HELP = { balanced: "Even mix of fit, price, delivery and reputation", lowest_price: "Price counts most", fastest_delivery: "Delivery time counts most", lowest_risk: "Proven suppliers and technical fit count most" };
 TAB.Compare = async (p) => {
@@ -460,7 +487,7 @@ TAB.Compare = async (p) => {
     ["Lifetime cost", (v) => (v.lifetime_cost ? `<strong>${money(v.lifetime_cost, v.currency)}</strong><div class="small muted">over ${v.lifetime_years} years</div>` : '<span class="muted">add running cost</span>')],
     ["Figures", (v) => `<button class="ghost sm" data-a="checkFigures" data-v="${v.vendor_id}">Check / edit</button>`], ["Delivery", (v) => (v.delivery_days ? v.delivery_days + " days" : "n/a")],
     ["Warranty", (v) => (v.warranty_months ? v.warranty_months + " months" : "n/a")], ["Certifications", (v) => esc((v.certifications || []).join(", ") || "n/a")], ["Payment terms", (v) => esc(v.payment_terms || "n/a")],
-    ["Requirements confirmed", (v) => gateBadge(v.gates).replace('data-v=""', `data-v="${v.vendor_id}"`)], ["Due diligence", (v) => ddBadge(v.diligence) + ddChecks(v.diligence)], ["Non-negotiables", (v) => badge(v.compliant ? "all met / no failure" : "FAILS", v.compliant ? "ok" : "bad")], ["Previous GMT vendor", (v) => (v.previous_relationship ? "Yes" : "No")],
+    ["Requirements confirmed", (v) => gateBadge(v.gates).replace('data-v=""', `data-v="${v.vendor_id}"`)], ["Due diligence", (v) => ddBadge(v.diligence) + ddDetails(v.diligence)], ["Non-negotiables", (v) => badge(v.compliant ? "all met / no failure" : "FAILS", v.compliant ? "ok" : "bad")], ["Previous GMT vendor", (v) => (v.previous_relationship ? "Yes" : "No")],
     ["Pros", (v) => li(v.pros)], ["Cons", (v) => li(v.cons)], ["Risks / open items", (v) => riskList(v.risks)]];
   return `${prios}<div class="card"><h2>AI recommendation</h2><p>${esc(c.recommendation.summary)}</p>
   <button class="ghost" data-a="researchRep">Research public reputation of the shortlist</button>
@@ -558,6 +585,11 @@ const ACT = {
     window.open(URL.createObjectURL(new Blob([await r.text()], { type: "text/html" })), "_blank");
   },
   openGates: async (el) => { const id = +el.dataset.v; S.tmp.gates = { ...(await api(`/projects/${pid()}/vendors/${id}/gates`)), vendorId: id }; render(true); },
+  retry: () => render(true),
+  showTok: () => { const i = document.getElementById("tok-in"), b = document.querySelector("[data-a=showTok]"); if (!i) return; const show = i.type === "password"; i.type = show ? "text" : "password"; if (b) b.textContent = show ? "Hide" : "Show"; },
+  newPurchase: () => { S.tmp.newOpen = !S.tmp.newOpen; render(true); if (S.tmp.newOpen) setTimeout(() => { const el = document.getElementById("start"); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); const n = document.getElementById("np-name"); if (n) n.focus(); }, 60); },
+  hideChat: () => { S.chatOff = true; S.chatOpen = false; localStorage.gmt_chat_off = "1"; render(true); },
+  showChat: () => { S.chatOff = false; S.chatOpen = true; localStorage.gmt_chat_off = "0"; render(true); },
   closeGates: () => { S.tmp.gates = null; render(true); },
   gateSet: async (el) => { const g = S.tmp.gates; S.tmp.gates = { ...(await api(`/projects/${pid()}/vendors/${g.vendorId}/gates`, "PUT", { answers: { [el.dataset.id]: { answer: el.dataset.v } } })), vendorId: g.vendorId }; render(true); },
   askGates: async () => { const r = await api(`/projects/${pid()}/questionnaire`, "POST"); flash(r.drafted ? `Drafted a compliance questionnaire for ${r.drafted} supplier(s). Open Review & approve to send it.` : "Every supplier that has replied has already answered, or none has replied yet.", r.drafted ? "ok" : "info"); },
