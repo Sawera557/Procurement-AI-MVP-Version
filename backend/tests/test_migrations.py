@@ -45,3 +45,24 @@ def test_database_created_before_migrations_is_stamped_not_rebuilt():
     assert "package" in {c["name"] for c in insp.get_columns("projects")}  # the old-style column fix ran first
     with create_engine(url).connect() as conn:
         assert conn.execute(text("SELECT name FROM projects")).scalar() == "Old"
+
+
+def test_adding_missing_columns_inside_a_given_connection_is_idempotent():
+    """The schema set-up that serverless cold starts share: it runs inside one transaction and tolerates a column that is already there."""
+    from sqlalchemy import create_engine, inspect, text
+    from app import db
+    url = _url()
+    eng = create_engine(url)
+    Base.metadata.create_all(eng)
+    with eng.begin() as conn:
+        conn.execute(text("ALTER TABLE projects DROP COLUMN rfq_deadline"))
+    old, db.engine = db.engine, eng
+    try:
+        with eng.begin() as conn:
+            db._add_missing_columns(conn)
+            db._add_missing_columns(conn)   # a second instance arriving after the first: nothing to do, nothing fails
+        db._add_missing_columns()           # and the stand-alone form
+    finally:
+        db.engine = old
+    assert "rfq_deadline" in {c["name"] for c in inspect(create_engine(url)).get_columns("projects")}
+    assert db.SCHEMA_LOCK_KEY > 0

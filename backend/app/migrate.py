@@ -38,6 +38,10 @@ def upgrade(url: str | None = None) -> str:
         command.stamp(cfg, "head")
         return "stamped"
     with eng.begin() as conn:
+        if conn.dialect.name == "postgresql":  # several instances may start at once: the first migrates, the others wait and find it done
+            from sqlalchemy import text
+            from .db import SCHEMA_LOCK_KEY
+            conn.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": SCHEMA_LOCK_KEY})
         cfg.attributes["connection"] = conn
         command.upgrade(cfg, "head")
     return "upgraded"

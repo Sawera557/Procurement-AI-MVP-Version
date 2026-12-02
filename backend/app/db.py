@@ -53,29 +53,45 @@ def init_db():
         from .migrate import upgrade
         upgrade()
         return
-    Base.metadata.create_all(engine)
-    _add_missing_columns()
+    if _s.is_sqlite:
+        Base.metadata.create_all(engine)
+        _add_missing_columns()
+        return
+    # PostgreSQL: on serverless hosts several instances cold-start at once and used to race each other
+    # ("column ... already exists", startup failed). One transaction holds an advisory lock while the schema is set up,
+    # so the others wait, then find everything in place.
+    from sqlalchemy import text
+    with engine.begin() as conn:
+        conn.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": SCHEMA_LOCK_KEY})
+        Base.metadata.create_all(conn)
+        _add_missing_columns(conn)
 
 
-def _add_missing_columns() -> None:
-    """Tiny forward-only migration: create_all never alters existing tables, so add columns new to the models."""
+SCHEMA_LOCK_KEY = 716162001  # any constant shared by every instance of this app
+
+
+def _add_missing_columns(conn=None) -> None:
+    """Tiny forward-only migration: create_all never alters existing tables, so add columns new to the models.
+    Pass `conn` to run inside a transaction that already holds the schema lock."""
     import json
+    from contextlib import nullcontext
 
     from sqlalchemy import inspect, text
 
-    insp = inspect(engine)
-    with engine.begin() as conn:
+    with (nullcontext(conn) if conn is not None else engine.begin()) as c:
+        insp = inspect(c)
+        pg = c.dialect.name == "postgresql"
         for table in Base.metadata.sorted_tables:
             if not insp.has_table(table.name):
                 continue
-            have = {c["name"] for c in insp.get_columns(table.name)}
+            have = {col["name"] for col in insp.get_columns(table.name)}
             for col in table.columns:
                 if col.name in have:
                     continue
-                ddl = col.type.compile(dialect=engine.dialect)
-                conn.execute(text(f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {ddl}'))
+                ddl = col.type.compile(dialect=c.dialect)
+                c.execute(text(f'ALTER TABLE "{table.name}" ADD COLUMN {"IF NOT EXISTS " if pg else ""}"{col.name}" {ddl}'))
                 d = col.default.arg if col.default is not None else None
                 d = d({}) if callable(d) else d  # SQLAlchemy wraps zero-arg callables as f(ctx)
                 if d is not None:
                     d = json.dumps(d) if isinstance(d, (dict, list)) else d
-                    conn.execute(text(f'UPDATE "{table.name}" SET "{col.name}" = :v'), {"v": d})
+                    c.execute(text(f'UPDATE "{table.name}" SET "{col.name}" = :v'), {"v": d})
