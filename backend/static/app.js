@@ -240,8 +240,11 @@ const todoRow = (b, p) => {
   if (b.code === "manager_email_unverified") {
     ctl = `<div class="inline-form"><input id="owner-email" aria-label="Your email" placeholder="you@yourcompany.com" value="${esc(p.manager_email || "")}"><button data-a="sendCode">${S.tmp.codeSent || p.manager_email ? "Send a new code" : "Send code"}</button></div>
       ${S.tmp.codeSent || p.manager_email ? `<div class="inline-form"><input id="owner-code" aria-label="6-digit code" placeholder="6-digit code from the email" inputmode="numeric"><button data-a="confirmCode">Confirm</button></div>` : ""}`;
-  } else if (b.code === "gmail_not_connected") ctl = `<button class="ghost sm" data-a="tab" data-t="Outreach">Connect Gmail</button>`;
-  else if (b.code === "legal_act_unconfirmed") ctl = `<button class="ghost sm" data-a="tab" data-t="Contracts">Open legal step</button>`;
+  } else if (b.code === "gmail_not_connected" || b.code === "gmail_simulated") {
+    ctl = `<div class="inline-form"><input id="gm-addr" aria-label="Gmail address" placeholder="gmail address suppliers will hear from" value="${esc(p.gmail_address || "")}"></div>
+      <div class="inline-form"><input id="gm-key" type="password" autocomplete="off" aria-label="Maton API key" placeholder="Maton API key for this Gmail"><button data-a="gmailInline">Connect Gmail</button></div>
+      <div class="small muted">The key is stored encrypted for this purchase only and is never shown again.</div>`;
+  } else if (b.code === "legal_act_unconfirmed") ctl = `<button class="ghost sm" data-a="tab" data-t="Contracts">Open legal step</button>`;
   else if (act.kind === "tab") ctl = `<button class="ghost sm" data-a="tab" data-t="${esc(act.target)}">${esc(act.label)}</button>`;
   return `<li class="todo ${b.severity === "blocker" ? "must" : "soft"}"><span class="box" aria-hidden="true"></span><div class="tb"><strong>${esc(TODO_TITLE[b.code] || b.title)}</strong><div class="small muted">${esc(b.detail)}</div>${ctl}</div></li>`;
 };
@@ -690,6 +693,7 @@ const ACT = {
   chase: async (el) => { const r = await api(`/projects/${el.dataset.id}/chase`, "POST"); flash(r.drafted ? `Drafted ${r.drafted} chaser(s). Open the purchase to review and approve them.` : "Nothing to chase right now.", r.drafted ? "ok" : "info"); },
   priority: async (el) => { await api(`/projects/${pid()}/priorities`, "PUT", { preset: el.dataset.k }); flash("Suppliers re-ranked.", "ok"); },
   rescore: async () => { await api(`/projects/${pid()}/vendors/rescore`, "POST"); render(true); },
+  gmailInline: guard(async () => { const r = await api(`/projects/${pid()}/outreach/connect-gmail`, "POST", { address: val("gm-addr"), api_key: val("gm-key") }); flash(r.simulated ? "Saved, but without a Maton key emails are only recorded, never delivered." : "Gmail connected: " + r.address, r.simulated ? "warn" : "ok"); render(true); }),
   gmail: async () => { const r = await api(`/projects/${pid()}/outreach/connect-gmail`, "POST", { address: val("gmail"), api_key: val("gmail-key") }); flash(r.simulated ? "Connected in SIMULATED mode (no client Maton key saved, nothing will really be sent)." : "Connected: " + r.address, "ok"); render(true); },
   reuseGmail: guard(async (el) => { if (!confirm(`Use ${el.dataset.addr} (and its saved Maton key) for this purchase too?`)) return; await api(`/projects/${pid()}/outreach/gmail-reuse`, "POST", { from_project_id: +el.dataset.from, confirm: true }); flash("Gmail connected from your earlier purchase.", "ok"); render(true); }),
   saveTpl: async () => { await api(`/projects/${pid()}/settings`, "PATCH", { email_template: val("tpl"), signature: val("sig") }); flash("Saved.", "ok"); },
