@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from .. import audit
 from ..db import get_db
 from ..integrations import maton
-from ..models import EmailMessage, OutreachEmail, Vendor
+from ..models import Approval, EmailMessage, OutreachEmail, Vendor
 from ..services import maton_keys
 from ..services import outreach, workflow
 from .common import get_project, router, row
@@ -93,6 +93,11 @@ def redraft(pid: int, db: Session = Depends(get_db)):
     for e in db.scalars(select(OutreachEmail).where(OutreachEmail.project_id == pid, OutreachEmail.kind == "outreach",
                                                     OutreachEmail.status == "draft")):
         e.status = "rejected"
+    db.flush()
+    for ap in db.scalars(select(Approval).where(Approval.project_id == pid, Approval.type == "outreach_batch", Approval.status == "pending")):
+        mails = db.scalars(select(OutreachEmail).where(OutreachEmail.id.in_((ap.payload or {}).get("email_ids", [])))).all()
+        if mails and all(m.status == "rejected" for m in mails):  # every email it covered was replaced: it must not linger as "to approve"
+            ap.status, ap.decided_by, ap.comment = "rejected", "system", "Superseded by a redraft"
     db.commit()
     workflow.advance_async(pid)
     return {"queued": True}

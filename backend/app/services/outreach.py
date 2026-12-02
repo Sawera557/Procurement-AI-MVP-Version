@@ -91,7 +91,8 @@ def generate_template(db: Session, project: Project) -> str:
             "You write concise, professional procurement RFQ emails. Never mention budgets or other vendors.",
             f"Write an RFQ email template for {get_settings().company_name} project '{project.name}'. First line 'Subject: ...'. "
             "Use these placeholders exactly: {{vendor_name}}, {{contact_name}}, {{project_name}}, {{company}}, {{shared_info}}, "
-            "{{doc_links}}, {{signature}}. State it is not a purchase commitment.", 900)
+            "{{doc_links}}, {{signature}}. Put {{shared_info}}, {{questionnaire}} and {{doc_links}} each on their own line, never inside a sentence "
+            "(they may be empty or span several lines). State it is not a purchase commitment.", 900)
     project.email_template = text.strip() if text else DEFAULT_TEMPLATE
     audit.log(db, "ai", "template_generated", project.id, "project", project.id, llm=bool(text))
     return project.email_template
@@ -136,9 +137,13 @@ def render(db: Session, project: Project, vendor: Vendor, doc_ids: list[int]) ->
             "company": get_settings().company_name, "shared_info": _shared_info(db, project),
             "doc_links": links, "signature": project.signature}
     body = tpl
+    if not links:  # nothing to link: drop the sentence that introduces the links instead of leaving "...located at ."
+        body = re.sub(r"[^.\n]*\{\{doc_links\}\}\.?[ \t]*", "", body)
     for k, v in vals.items():
         body = body.replace("{{" + k + "}}", v)
         subject = subject.replace("{{" + k + "}}", v)
+    body = re.sub(r"(?m)^\s*\.\s*$", "", body)  # a full stop left on its own line after a multi-line block
+    body = re.sub(r"(?m)^(.*:)\s*\n\s*\.(?=\s)", r"\1", body)
     return subject.strip(), re.sub(r"\n{3,}", "\n\n", body).strip() + "\n"
 
 

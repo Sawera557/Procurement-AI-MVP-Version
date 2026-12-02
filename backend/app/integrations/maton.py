@@ -79,12 +79,27 @@ def build_mime(sender: str, to: str, subject: str, body: str, in_reply_to: str =
     return base64.urlsafe_b64encode(m.as_bytes()).decode()
 
 
+def _last_message_id(creds: dict | None, thread_id: str) -> str:
+    """The Message-ID header of the newest message in our thread. Without In-Reply-To/References the recipient's mail program shows our follow-up
+    as a separate conversation, even though it is in the same Gmail thread on our side. Best effort: no header is better than a failed send."""
+    try:
+        res = _req("GET", "google-mail", f"gmail/v1/users/me/threads/{thread_id}", params={"format": "metadata", "metadataHeaders": ["Message-ID"]}, creds=creds)
+        for m in reversed(res.get("messages", [])):
+            for h in m.get("payload", {}).get("headers", []):
+                if h.get("name", "").lower() == "message-id" and h.get("value"):
+                    return h["value"]
+    except Exception as exc:
+        log.warning("could not read the thread's Message-ID, sending without reply headers: %s", str(exc)[:120])
+    return ""
+
+
 def gmail_send(creds: dict | None, sender: str, to: str, subject: str, body: str, thread_id: str = "") -> dict:
     """Returns {"id", "threadId", "simulated"}."""
     if not gmail_live(creds):
         return {"id": f"sim-msg-{uuid.uuid4().hex[:12]}", "threadId": thread_id or f"sim-thread-{uuid.uuid4().hex[:12]}",
                 "simulated": True}
-    payload = {"raw": build_mime(sender, to, subject, body)}
+    reply_to = _last_message_id(creds, thread_id) if thread_id else ""
+    payload = {"raw": build_mime(sender, to, subject, body, in_reply_to=reply_to)}
     if thread_id:
         payload["threadId"] = thread_id
     res = _req("POST", "google-mail", "gmail/v1/users/me/messages/send", json=payload, creds=creds)

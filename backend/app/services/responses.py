@@ -220,6 +220,17 @@ def extract_quote(text: str) -> tuple[dict, str]:
     return data, method
 
 
+CONDITION_CUE = re.compile(r"\b(if|unless|provided|subject to|only|must|require\w*|advance|deposit|prepay\w*|ex[- ]?works|exw|fob|cif|cip|dap|ddp|fca|incoterms?|"
+                           r"valid\w*|expedit\w*|before|no later|not later|minimum order|exclud\w*|not include\w*|surcharge|"
+                           r"escalat\w*|price (?:adjust|review)|cancel\w*|non[- ]refundable|retention|penalt\w*|liabilit\w*)\b|\bby\s+\d", re.I)
+
+
+def real_conditions(items) -> list[str]:
+    """Demands the supplier attaches to its offer. A model sometimes lists the scope ("2 x pumps incl. motors") as a condition; that is not
+    something the manager has to rule on, so only wording that actually sets a term is kept."""
+    return [str(c) for c in (items or []) if c and CONDITION_CUE.search(str(c))]
+
+
 def missing_fields(data: dict) -> list[str]:
     return [label for f, label in REQUIRED_FIELDS.items() if data.get(f) in (None, "", [])]
 
@@ -297,6 +308,9 @@ def process_inbound(db: Session, project: Project) -> dict:
         audit.log(db, "worker:response_collection", "response_extracted", project.id, "vendor", vendor.id,
                   method=method, fields=sorted(data), missing=missing)
         stats["messages"] += 1
+        data["conditions"] = real_conditions(data.get("conditions"))
+        if not data["conditions"]:
+            data.pop("conditions")
         if data.get("conditions"):  # demands outside our remit -> manager
             db.add(Approval(project_id=project.id, type="escalation", title=f"{vendor.name} set conditions",
                             payload={"vendor_id": vendor.id, "conditions": data["conditions"]}))

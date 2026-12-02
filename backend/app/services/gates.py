@@ -101,7 +101,8 @@ def parse_answers(text: str, reqs: list[Requirement]) -> dict[str, dict]:
         note = " ".join([detail] + cells[1:]).strip(" -–—:.,")
         if kind == "value" and not detail:
             continue
-        out[str(rid)] = {"answer": kind, "value": (detail if kind == "value" else note)[:200], "evidence": raw.strip()[:240], "source": "supplier"}
+        out[str(rid)] = {"answer": kind, "value": (detail if kind == "value" else note)[:200],
+                         "evidence": (raw.strip() if rest else f"{raw.strip()} | {pick}")[:240], "source": "supplier"}
     return out
 
 
