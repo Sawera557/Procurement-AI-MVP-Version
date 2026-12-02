@@ -118,7 +118,10 @@ def reuse(db: Session, from_project_id: int, to_project: Project) -> dict:
     c = creds(db, from_project_id) if src else None
     if not src or not c:
         raise ValueError("That project has no saved Gmail connection.")
-    set_key(db, to_project.id, c["key"], c["conn"])
+    if c.get("provider") == "google":  # a Sign-in-with-Google refresh token must stay a Google credential, not become a "Maton key"
+        set_google(db, to_project.id, c["key"])
+    else:
+        set_key(db, to_project.id, c["key"], c["conn"])
     to_project.gmail_address, to_project.gmail_connected = src.gmail_address, True
     audit.log(db, "manager", "gmail_reused_from_previous_project", to_project.id, "project", to_project.id,
               from_project=from_project_id, address=src.gmail_address)

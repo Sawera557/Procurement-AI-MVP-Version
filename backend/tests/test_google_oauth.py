@@ -71,3 +71,18 @@ def test_bad_or_expired_state_connects_nothing(client, monkeypatch):
     _enable(monkeypatch)
     r = client.get("/api/oauth/google/callback", params={"code": "abc", "state": "garbage"}, follow_redirects=False)
     assert r.status_code in (302, 307) and "gmail=error" in r.headers["location"]
+
+
+def test_reusing_a_google_connection_keeps_it_a_google_connection(client):
+    from app.db import session_scope
+    from app.models import Project
+    a = client.post("/api/projects", json={"name": "First"}).json()["id"]
+    b = client.post("/api/projects", json={"name": "Second"}).json()["id"]
+    with session_scope() as db:
+        maton_keys.set_google(db, a, "1//refresh-token-value")
+        db.get(Project, a).gmail_address = "buyer@gmt.example"
+    r = client.post(f"/api/projects/{b}/outreach/gmail-reuse", json={"from_project_id": a, "confirm": True})
+    assert r.status_code == 200
+    with session_scope() as db:
+        c = maton_keys.creds(db, b)
+    assert c["provider"] == "google" and c["key"] == "1//refresh-token-value"

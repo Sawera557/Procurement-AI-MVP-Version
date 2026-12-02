@@ -4,6 +4,16 @@ An AI procurement employee for GMT Energy. It reads a technical specification, f
 quotations (only with the manager's approval), reads and compares the replies, drafts negotiation, and hands a
 recommendation back to the manager and contract analysis to legal. **The AI recommends and drafts. People decide and approve.**
 
+## Demo
+
+A full run in the browser, from specification to a legal-approved contract (about 70 seconds, test data only; supplier emails were redirected to a test inbox).
+
+<video src="docs/demo/procurement-ai-demo.mp4" poster="docs/demo/poster.jpg" controls muted width="100%"></video>
+
+[![Watch the demo](docs/demo/poster.jpg)](docs/demo/procurement-ai-demo.mp4)
+
+What you see: drop in the spec, the requirements are read, NDA and sharing questions, budget and quote policy, legal gate, the cold email reviewed and approved before it is sent from the client's own Gmail, the supplier's quote read from the reply, side-by-side comparison, choosing a supplier, the AI contract check, and legal's approval.
+
 - Run it: [DEPLOY.md](DEPLOY.md) (local run, Docker, Render and a pre-launch checklist)
 - API docs once running: http://localhost:8000/docs
 
