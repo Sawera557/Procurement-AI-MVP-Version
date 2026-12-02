@@ -47,6 +47,7 @@ const ICON = {
   mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
   chat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.7 7L4 20l1.1-4.6A8 8 0 1 1 21 12z"/></svg>',
 };
+const STEP_SHORT = ["Requirements", "Find suppliers", "Ranking", "Outreach", "Quotes", "Decision", "Contract", "Complete"];
 const brandMark = (sub) => `<span class="logo" aria-hidden="true">GMT</span><div><strong>GMT Procurement</strong>${sub ? `<div class="small muted">${sub}</div>` : ""}</div>`;
 const stageLabel = (st) => (STEPS.find((x) => x.stage === st) || {}).label || st;
 const fmtDate = (d) => (d ? new Date(String(d).slice(0, 10) + "T00:00:00").toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "");
@@ -58,7 +59,7 @@ const loginCard = (note) => `<div class="login"><div class="brand" style="margin
   <div class="row" style="margin-top:6px;flex-wrap:nowrap"><div class="pw"><input id="tok-in" type="password" autocomplete="current-password" placeholder="Paste your token" autofocus><button type="button" data-a="showTok">Show</button></div><button data-a="saveTok">Sign in</button></div>
   <p class="hint">Lost your token? Ask the person who runs this workspace for a new one.</p></div></div>`;
 
-const S = { pid: null, tab: "Overview", msg: null, tmp: {}, busy: false, chatOff: localStorage.gmt_chat_off === "1", chatOpen: false };
+const S = { pid: null, page: null, tab: "Overview", msg: null, tmp: {}, busy: false, chatOpen: false };
 const flash = (text, c = "info") => { const m = (S.msg = { text, c }); render(true); setTimeout(() => { if (S.msg === m) { S.msg = null; render(false); } }, 9000); };
 const dropzone = (id, label) => `<div class="dz" data-drop="${id}"><strong>${label}</strong></div>`;
 const val = (id) => ($("#" + id) ? $("#" + id).value : "");
@@ -82,7 +83,8 @@ const DRAWER_TABS = Object.keys(TABLABEL);
 function route() {
   const m = location.hash.match(/^#\/p\/(\d+)/);
   S.pid = m ? Number(m[1]) : null;
-  S.msg = null; S.tmp = {}; S.drawer = null; S.guideKey = undefined;
+  S.page = /^#\/suppliers/.test(location.hash) ? "suppliers" : /^#\/settings/.test(location.hash) ? "settings" : null;
+  S.msg = null; S.tmp = {}; S.drawer = null; S.guideKey = undefined; S.chatOpen = false;
   if (V.on) stopVoice();
   render(true);
 }
@@ -96,19 +98,19 @@ async function render(force) {
   if (rendering) return;
   rendering = true;
   try {
-    const html = S.pid ? await projectPage() : await homePage();
+    const html = S.pid ? await projectPage() : S.page === "suppliers" ? await suppliersPage() : S.page === "settings" ? await settingsPage() : await homePage();
     if (!force && html === S.lastHtml) return;  // nothing changed: leave the page alone (no flicker, no replayed animations)
     const sc = window.scrollY, ds = ($(".drawer-body") || {}).scrollTop || 0;
     const animKey = `${S.pid}|${S.drawer}|${S.popKey}`;
     const same = S.lastAnim === animKey; S.lastAnim = animKey; S.lastHtml = html;
-    $("#app").className = (S.pid ? "shell" + (S.chatOff ? " nochat" : "") + (S.chatOpen ? " chat-open" : "") : "wrap") + (same ? " still" : "");  // entrance animations only the first time something appears
+    $("#app").className = "app" + (same ? " still" : "");  // entrance animations only the first time something appears
     $("#app").innerHTML = html;
     window.scrollTo(0, sc);
     const c = $(".chat"); if (c) c.scrollTop = c.scrollHeight;
     const db = $(".drawer-body"); if (db) db.scrollTop = ds;
     if (S.pid && S.guide) voiceAutoAdvance(S.guide);
   } catch (e) {
-    $("#app").className = "wrap";
+    $("#app").className = "app";
     $("#app").innerHTML = e.status === 401 ? loginCard(tok.api ? "That access token was not accepted. Please try again." : "")
       : `<div class="login"><div class="card"><h1>Something went wrong</h1><p class="muted">${esc(e.message)}</p><div class="row"><button data-a="retry">Try again</button><a href="#/">Back to all purchases</a></div></div></div>`;
   } finally { rendering = false; }
@@ -130,50 +132,74 @@ const rowMenu = (p) => `<details class="menu"><summary aria-label="Actions for $
   <button data-a="setPackage" data-id="${p.id}" data-pkg="${esc(p.package || "")}">Change package</button>
   ${p.stage === "closed" ? "" : `<button data-a="completeProject" data-id="${p.id}">Mark as complete</button>`}<hr>
   <button class="dangerous" data-a="deleteProject" data-id="${p.id}" data-name="${esc(p.name)}">Delete…</button></div></details>`;
-const stageBadge = (p) => { const i = Math.max(0, STEPS.findIndex((s) => s.stage === p.stage)); return `${badge(stageLabel(p.stage), p.stage === "closed" ? "ok" : "")}<div class="progress" style="margin-top:6px" role="progressbar" aria-valuemin="0" aria-valuemax="${STEPS.length}" aria-valuenow="${i + 1}" aria-label="Step ${i + 1} of ${STEPS.length}"><div style="width:${Math.round(((i + 1) / STEPS.length) * 100)}%"></div></div>`; };
+const appBar = (active) => `<header class="appbar"><div class="appbar-in"><a class="brand" href="#/" aria-label="GMT Procurement home">${brandMark("")}</a>
+  <nav class="nav" aria-label="Main"><a href="#/" class="${active === "purchases" ? "on" : ""}">Purchases</a><a href="#/suppliers" class="${active === "suppliers" ? "on" : ""}">Suppliers</a><a href="#/settings" class="${active === "settings" ? "on" : ""}">Settings</a></nav>
+  <span class="right"></span>${S.pid ? `<button class="ghost sm" data-a="toggleChat" aria-expanded="${S.chatOpen}">${ICON.chat} Assistant</button>` : ""}${micTop()}</div></header>`;
+const pageHead = (title, sub, actions) => `<div class="phead"><div><h1>${title}</h1>${sub ? `<p class="sub">${sub}</p>` : ""}</div><div class="pactions">${actions || ""}</div></div>`;
+const stepNo = (st) => Math.max(0, STEPS.findIndex((s) => s.stage === st)) + 1;
+const stageCell = (p) => { const n = stepNo(p.stage); return `<div class="stage"><strong>${esc(STEP_SHORT[n - 1])}</strong><span class="small muted">Step ${n} of ${STEPS.length}</span></div><div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="${STEPS.length}" aria-valuenow="${n}" aria-label="Step ${n} of ${STEPS.length}"><div style="width:${Math.round((n / STEPS.length) * 100)}%"></div></div>`; };
 const prow = (p, lot, master) => { const late = p.rfq_deadline && new Date(String(p.rfq_deadline).slice(0, 10)) < new Date(new Date().toDateString());
   return `<tr class="${lot ? "lot" : ""}"><td><a class="pname" href="#/p/${p.id}">${esc(p.name)}</a><div class="small muted">GMT-P${p.id}${master ? " · full specification" : ""}</div></td>
-  <td>${stageBadge(p)}</td><td class="small" style="max-width:340px"><span class="clamp2" title="${esc(p.next_step || p.status)}">${esc(p.next_step || p.status)}</span></td>
-  <td class="small">${p.rfq_deadline ? (late && p.stage !== "closed" ? badge("Overdue · " + fmtDate(p.rfq_deadline), "bad") : esc(fmtDate(p.rfq_deadline))) : '<span class="muted">Not set</span>'}</td>
-  <td class="num">${p.best_price_gbp ? gbp(p.best_price_gbp) : '<span class="muted">No quote yet</span>'}</td>
-  <td>${p.pending_approvals ? badge(p.pending_approvals + " to approve", "warn") : p.stage === "closed" ? badge("Complete", "ok") : '<span class="muted">-</span>'}</td><td style="text-align:right">${rowMenu(p)}</td></tr>`; };
+  <td>${stageCell(p)}</td><td class="small"><span class="clamp2" title="${esc(p.next_step || p.status)}">${esc(p.next_step || p.status)}</span></td>
+  <td class="small nowrap">${p.rfq_deadline ? (late && p.stage !== "closed" ? badge("Overdue", "bad") + `<div class="small muted">${esc(fmtDate(p.rfq_deadline))}</div>` : esc(fmtDate(p.rfq_deadline))) : '<span class="muted">Not set</span>'}</td>
+  <td class="num r">${p.best_price_gbp ? gbp(p.best_price_gbp) : '<span class="muted">No quote</span>'}</td>
+  <td>${p.pending_approvals ? badge(p.pending_approvals + " to approve", "warn") : p.stage === "closed" ? badge("Complete", "ok") : '<span class="muted">None</span>'}</td><td class="r">${rowMenu(p)}</td></tr>`; };
 const purchasesTable = (projects) => {
   const groups = {};
   projects.forEach((p) => (groups[p.package || ""] = groups[p.package || ""] || []).push(p));
   const names = Object.keys(groups).filter(Boolean).sort(), single = groups[""] || [];
-  const head = '<thead><tr><th>Purchase</th><th>Stage</th><th>Next step</th><th>Quotes due</th><th>Best quote</th><th>Approvals</th><th></th></tr></thead>';
+  const head = '<colgroup><col style="width:24%"><col style="width:13%"><col style="width:23%"><col style="width:10%"><col style="width:10%"><col style="width:9%"><col style="width:11%"></colgroup><thead><tr><th>Purchase</th><th>Stage</th><th>Next step</th><th>Quotes due</th><th class="r">Best quote</th><th>Approvals</th><th></th></tr></thead>';
   const pkg = (name) => { const master = groups[name].find((l) => l.name === name && groups[name].length > 1), lots = groups[name].filter((l) => l !== master), priced = lots.filter((l) => l.best_price_gbp), total = priced.reduce((a, l) => a + l.best_price_gbp, 0);
     return `<tr class="grouphead"><td colspan="7"><div class="row"><strong>${esc(name)}</strong>${badge(lots.length + " lot" + (lots.length > 1 ? "s" : ""), "gray")}${master ? `<a class="small" href="#/p/${master.id}">Full specification</a>` : ""}
-      <span class="small muted">${priced.length ? `Package total so far <strong>${gbp(total)}</strong> (${priced.length} of ${lots.length} lots quoted)` : "No lot has a quote yet"}</span><span class="right"></span><button class="ghost sm" data-a="addLot" data-pkg="${esc(name)}">Add a lot</button></div></td></tr>${lots.map((l) => prow(l, true)).join("")}`; };
-  return `<div class="ptable"><table>${head}<tbody>${names.map(pkg).join("")}${single.map((p) => prow(p, false)).join("")}</tbody></table></div>`;
+      <span class="small muted">${priced.length ? `Package total so far <strong>${gbp(total)}</strong> · ${priced.length} of ${lots.length} lots quoted` : "No lot has a quote yet"}</span><span class="right"></span><button class="ghost sm" data-a="addLot" data-pkg="${esc(name)}">Add a lot</button></div></td></tr>${lots.map((l) => prow(l, true)).join("")}`; };
+  return `<div class="ptable"><table class="fixed">${head}<tbody>${names.map(pkg).join("")}${single.map((p) => prow(p, false)).join("")}</tbody></table></div>`;
 };
-const startCard = () => `<div class="card hero-lg" id="start"><h2 style="margin:0 0 4px">Start a purchase</h2><p class="muted" style="margin:0 0 14px">Drop the technical specification and the requirements are read for you, or name the purchase and add documents later. You approve every email and every decision.</p>
+const startCard = () => `<section class="card" id="start"><div class="card-h"><h2>Start a purchase</h2></div><p class="muted" style="margin:0 0 14px">Drop the technical specification and the requirements are read for you, or name the purchase and add documents later. You approve every email and every decision.</p>
     ${dropzone("start", "Drop the specification here (PDF, Word or Excel)")}
     <p class="muted small" style="text-align:center;margin:10px 0 6px">or</p>
-    <div class="row" style="flex-wrap:nowrap"><input id="np-name" aria-label="Purchase name" style="flex:1" placeholder="Name of the purchase, e.g. Biomethane compressor package"><input id="np-pkg" aria-label="Package" style="width:220px" placeholder="Package (optional)" title="Group several lots of one big purchase"><button class="lg" data-a="createProject">Create</button></div></div>`;
+    <div class="row" style="flex-wrap:nowrap"><input id="np-name" aria-label="Purchase name" style="flex:1" placeholder="Name of the purchase, e.g. Biomethane compressor package"><input id="np-pkg" aria-label="Package" style="width:220px" placeholder="Package (optional)" title="Group several lots of one big purchase"><button data-a="createProject">Create</button></div></section>`;
 
 async function homePage() {
-  const [projects, health, approved, pipe] = await Promise.all([api("/projects"), api("/health"), api("/approved-suppliers"), api("/pipeline")]);
-  const ents = Object.entries(health.integrations), live = ents.filter(([, v]) => v).length;
-  const integ = ents.map(([k, v]) => badge(`${k.replace("_", " ")}: ${v ? "live" : "off"}`, v ? "ok" : "gray")).join(" ");
+  const [projects, pipe] = await Promise.all([api("/projects"), api("/pipeline")]);
   const open = projects.filter((p) => p.stage !== "closed").length, need = projects.filter((p) => p.pending_approvals).length,
     quotes = pipe.reduce((a, r) => a + (r.responded || 0), 0), due = pipe.filter((r) => r.overdue || (r.days_left != null && r.days_left <= 7)).length;
-  return `<div class="home">
-  <div class="row topbar"><a class="brand" href="#/">${brandMark("Sourcing workspace")}</a><span class="right"></span>${micTop()}</div>
+  return `${appBar("purchases")}<main class="page">
+  ${pageHead("Purchases", "Everything in progress, what needs you, and what has been quoted.", projects.length ? '<button data-a="newPurchase">New purchase</button>' : "")}
   ${S.msg ? banner(esc(S.msg.text), S.msg.c) : ""}
-  <div class="row" style="margin-bottom:16px"><div><h1 style="margin:0">Purchases</h1><p class="muted" style="margin:2px 0 0">Everything in progress, what needs you, and what has been quoted.</p></div><span class="right"></span>${projects.length ? '<button data-a="newPurchase">New purchase</button>' : ""}</div>
   ${projects.length ? `<div class="stats"><div class="stat"><div class="k">Open purchases</div><div class="v">${open}</div></div><div class="stat"><div class="k">Awaiting your approval</div><div class="v ${need ? "warn" : ""}">${need}</div></div>
     <div class="stat"><div class="k">Quotes received</div><div class="v">${quotes}</div></div><div class="stat"><div class="k">Due within 7 days or overdue</div><div class="v ${due ? "bad" : ""}">${due}</div></div></div>` : ""}
   ${!projects.length || S.tmp.newOpen ? startCard() : ""}
   ${todayCard(pipe)}
-  ${projects.length ? `<h3 class="sect">All purchases</h3>${purchasesTable(projects)}` : ""}
-  <details class="foot"><summary>Connections (${live} of ${ents.length} live)</summary><div class="pill-row" style="margin-top:8px">${integ}</div>
-  <button class="ghost sm" data-a="tokens">Access tokens</button></details>
-  <details class="foot"><summary>GMT approved suppliers (${approved.length})</summary>
-  <p class="small muted" style="margin:8px 0">Suppliers on this list are flagged and count as a known relationship when ranking. Import a CSV with columns name, website, email, notes.</p>
-  ${dropzone("approved", "Drop your approved supplier list (CSV)")}
-  <div class="row" style="margin-top:8px"><input id="ap-name" aria-label="Company" placeholder="Company" style="flex:2"><input id="ap-web" aria-label="Website" placeholder="Website" style="flex:2"><button class="ghost sm" data-a="approvedAdd">Add</button></div>
-  <div class="pill-row" style="margin-top:8px">${approved.map((a) => `<span class="badge ok">${esc(a.name)} <span style="cursor:pointer" data-a="approvedDel" data-id="${a.id}" title="Remove" role="button" aria-label="Remove ${esc(a.name)}">×</span></span>`).join(" ") || '<span class="small muted">No approved suppliers yet.</span>'}</div></details></div>`;
+  ${projects.length ? `<section><div class="sec-h"><h2>All purchases</h2><span class="small muted">${projects.length} in total</span></div>${purchasesTable(projects)}</section>` : ""}
+  </main>`;
+}
+
+const INTEG = { llm: ["AI models", "Reads specifications and quotes, drafts emails"], maton_platform: ["Google Drive and Sheets (Maton)", "Shared files and the activity log"], agentmail: ["Manager mailbox (AgentMail)", "Approvals and progress by email"],
+  google_search: ["Google search", "Supplier discovery"], google_maps: ["Google Maps", "Supplier locations"], apollo: ["Apollo", "Company and contact data"], nuextract: ["NuExtract", "Structured requirement reading"],
+  uk_find_a_tender: ["UK Find a Tender", "Public contract awards"], reevol: ["Reevol", "UK supplier database"], companies_house: ["Companies House", "Company registry checks"] };
+
+async function suppliersPage() {
+  const approved = await api("/approved-suppliers");
+  return `${appBar("suppliers")}<main class="page">
+  ${pageHead("Approved suppliers", "GMT's own list. A supplier on it is flagged and counts as a known relationship when ranking.", "")}
+  ${S.msg ? banner(esc(S.msg.text), S.msg.c) : ""}
+  <div class="cols"><div class="main"><section><div class="sec-h"><h2>Approved list</h2><span class="small muted">${approved.length} supplier${approved.length === 1 ? "" : "s"}</span></div>
+    <div class="ptable"><table class="fixed"><colgroup><col style="width:34%"><col style="width:26%"><col style="width:30%"><col style="width:10%"></colgroup><thead><tr><th>Supplier</th><th>Website</th><th>Notes</th><th></th></tr></thead><tbody>
+    ${approved.length ? approved.map((a) => `<tr><td><strong>${esc(a.name)}</strong><div class="small muted">${esc(a.email || "")}</div></td><td class="small">${esc(a.domain || "")}</td><td class="small">${esc(a.notes || "")}</td><td class="r"><button class="ghost sm" data-a="approvedDel" data-id="${a.id}" aria-label="Remove ${esc(a.name)}">Remove</button></td></tr>`).join("") : '<tr><td colspan="4" class="empty-row">No approved suppliers yet. Add one or import a list.</td></tr>'}</tbody></table></div></section></div>
+  <aside class="summary"><section class="card"><div class="card-h"><h2>Add a supplier</h2></div><div class="col"><input id="ap-name" aria-label="Company" placeholder="Company name"><input id="ap-web" aria-label="Website" placeholder="Website (optional)"><button data-a="approvedAdd">Add supplier</button></div></section>
+    <section class="card"><div class="card-h"><h2>Import a list</h2></div><p class="small muted" style="margin:0 0 8px">CSV with the columns name, website, email, notes.</p>${dropzone("approved", "Drop the CSV here")}</section></aside></div></main>`;
+}
+
+async function settingsPage() {
+  const health = await api("/health");
+  const rows = Object.entries(health.integrations).map(([k, v]) => `<tr><td><strong>${esc((INTEG[k] || [k.replace(/_/g, " ")])[0])}</strong><div class="small muted">${esc((INTEG[k] || [, ""])[1])}</div></td><td>${badge(v ? "Connected" : "Not connected", v ? "ok" : "gray")}</td></tr>`).join("");
+  return `${appBar("settings")}<main class="page">
+  ${pageHead("Settings", "Connections to other systems and access to this workspace.", "")}
+  ${S.msg ? banner(esc(S.msg.text), S.msg.c) : ""}
+  <div class="cols"><div class="main"><section><div class="sec-h"><h2>Connections</h2><span class="small muted">${Object.values(health.integrations).filter(Boolean).length} of ${Object.keys(health.integrations).length} connected</span></div>
+    <div class="ptable"><table class="fixed"><colgroup><col style="width:70%"><col style="width:30%"></colgroup><thead><tr><th>System</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div></section></div>
+  <aside class="summary"><section class="card"><div class="card-h"><h2>Access</h2></div><p class="small muted" style="margin:0 0 12px">Tokens are kept in this browser only. The legal token is used for legal approvals.</p><button class="ghost" data-a="tokens">Update access tokens</button></section>
+    <section class="card"><div class="card-h"><h2>Safeguards</h2></div><dl class="kv"><dt>Procurement Act gate</dt><dd>${health.legal_act_gate ? "On" : "Off"}</dd><dt>Security checks</dt><dd>${health.security_ok ? "No critical findings" : "Needs attention"}</dd><dt>Mode</dt><dd>${health.dev_mode ? "Development" : "Production"}</dd></dl></section></aside></div></main>`;
 }
 
 const projActions = (p) => `<details class="menu"><summary>Actions <span aria-hidden="true">▾</span></summary><div class="menu-list">
@@ -203,41 +229,45 @@ async function projectPage() {
       ${g.options.map((o) => `<button class="chipbtn" data-a="say" data-say="${esc(o.say)}">${esc(o.label)}</button>`).join("")}
       ${act ? `<button class="chipbtn ghost2" data-a="tab" data-t="${extra[act.type][0]}">${extra[act.type][1]}</button>` : ""}</div>
       <button class="pop-x" data-a="popClose" aria-label="Dismiss">✕</button></div>`;
-  return `
-  <aside class="rail">
-    <a class="brand" href="#/">${brandMark("Sourcing workspace")}</a>
-    <div class="me ${pend.length ? "wait" : closed ? "done" : "work"}">
-      <div><div class="small muted">${pend.length ? "Awaiting your decision" : closed ? "Completed" : "In progress"}</div><div class="me-status">${esc(p.status)}</div></div></div>
-    <div class="steps">${STEPS.map((s, i) => { const st = closed || i < cur ? "done" : i === cur ? "cur" : "todo"; return `<button class="step ${st}" data-a="openStep" data-i="${i}">
-      <span class="ico">${st === "done" ? "✓" : i + 1}</span><span><span class="sl">${s.label}</span></span></button>`; }).join("")}</div>
-    <div class="rail-foot"><button class="linkbtn" data-a="tab" data-t="Audit">History</button><button class="linkbtn" data-a="tokens">Access</button></div>
-  </aside>
-
-  <main class="center">
-    <div class="topline"><a href="#/" class="back">← All purchases</a><span class="right"></span>${micTop()}</div>
-    <div class="ptitle-row"><h1 class="ptitle">${esc(p.name)}<span class="pid" title="Mention this ID in any email to ask about this purchase">GMT-P${p.id}</span></h1>${projActions(p)}</div>
-    <div class="pmeta">${badge(stageLabel(p.stage), closed ? "ok" : "")}${p.package ? badge("Package: " + p.package, "gray") : ""}${p.rfq_deadline ? badge("Quotes due " + fmtDate(p.rfq_deadline), "gray") : ""}${pend.length ? badge(pend.length + " awaiting your approval", "warn") : ""}</div>
+  const WORK = [["Documents", "Specification and supporting files", ""], ["Requirements", "What GMT asked for, and what is non-negotiable", ""], ["Vendors", "Suppliers, scores and due diligence", vs.length], ["Review", "Approvals waiting for you", pend.length || ""],
+    ["Outreach", "Emails to suppliers", emails.length || ""], ["Responses", "Quotes and replies received", resp.length || ""], ["Compare", "Side by side, priorities and the decision pack", ""], ["Contracts", "Contract analysis and legal sign-off", ""], ["Audit", "Everything that happened, and who did it", ""]];
+  return `${appBar("purchases")}
+  <main class="page">
+    <nav class="crumbs" aria-label="Breadcrumb"><a href="#/">Purchases</a>${p.package ? `<span aria-hidden="true">›</span><span>${esc(p.package)}</span>` : ""}<span aria-hidden="true">›</span><span aria-current="page">${esc(p.name)}</span></nav>
+    <div class="phead"><div><h1 class="ptitle">${esc(p.name)}<span class="pid" title="Mention this ID in any email to ask about this purchase">GMT-P${p.id}</span></h1>
+      <div class="pmeta">${badge(stageLabel(p.stage), closed ? "ok" : "")}${p.package ? badge("Package: " + p.package, "gray") : ""}${p.rfq_deadline ? badge("Quotes due " + fmtDate(p.rfq_deadline), "gray") : ""}${pend.length ? badge(pend.length + " awaiting your approval", "warn") : ""}</div></div>
+      <div class="pactions">${projActions(p)}</div></div>
     ${S.msg ? banner(esc(S.msg.text), S.msg.c) : ""}
-    ${p.legal_act_status === "unconfirmed" && p.legal_act_gate ? banner("Legal must confirm the Procurement Act 2023 applies before suppliers can be contacted.", "warn") : ""}
-    <div class="card hero2">
-      <div class="small eyebrow">${pend.length ? "Needs your decision" : closed ? "Complete" : "Current step"} · Step ${cur + 1} of ${STEPS.length}</div>
-      <h2 class="hq">${esc(g.title || p.status)}</h2>
-      <p class="say">${esc(g.say)}</p>
-      ${dz ? dropzone(dz[0], dz[1]) : ""}
-      ${p.final_status ? banner(esc(p.final_status), "ok") : ""}
+    <ol class="stepper" aria-label="Progress">${STEPS.map((s, i) => { const st = closed || i < cur ? "done" : i === cur ? "cur" : "todo"; return `<li class="${st}"><button data-a="openStep" data-i="${i}" ${st === "cur" ? 'aria-current="step"' : ""}><span class="ico">${st === "done" ? "✓" : i + 1}</span><span class="sl">${STEP_SHORT[i]}</span></button></li>`; }).join("")}</ol>
+    <div class="cols"><div class="main">
+      ${p.legal_act_status === "unconfirmed" && p.legal_act_gate ? banner("Legal must confirm the Procurement Act 2023 applies before suppliers can be contacted.", "warn") : ""}
+      <section class="card hero2">
+        <div class="eyebrow">${pend.length ? "Needs your decision" : closed ? "Complete" : "Current step"} · Step ${cur + 1} of ${STEPS.length}</div>
+        <h2 class="hq">${esc(g.title || p.status)}</h2>
+        <p class="say">${esc(g.say)}</p>
+        ${dz ? dropzone(dz[0], dz[1]) : ""}
+        ${p.final_status ? banner(esc(p.final_status), "ok") : ""}
+        ${popup}
+      </section>
+      ${other.map((a) => approvalCard(a, p)).join("")}
+      <section class="card"><div class="card-h"><h2>Workspace</h2><span class="small muted">Open any part of this purchase</span></div>
+        <div class="qlinks">${WORK.map(([t, d, n]) => `<button class="qlink" data-a="tab" data-t="${t}"><span><strong>${TABLABEL[t]}</strong><span class="d">${d}</span></span>${n !== "" ? `<span class="n badge gray">${n}</span>` : ""}</button>`).join("")}</div></section>
     </div>
-    ${other.map((a) => approvalCard(a, p)).join("")}
-    <div class="chips"><div class="chip"><i>${ICON.supplier}</i><div><b>${vs.length}</b><span>suppliers</span></div></div><div class="chip"><i>${ICON.mail}</i><div><b>${sent}</b><span>emails sent</span></div></div><div class="chip"><i>${ICON.inbox}</i><div><b>${resp.length}</b><span>quotes received</span></div></div>
-      </div>
-    ${popup}
+    <aside class="summary">
+      <section class="card"><div class="card-h"><h2>Summary</h2></div>
+        <dl class="kv"><dt>Status</dt><dd>${esc(p.status)}</dd><dt>Stage</dt><dd>${esc(stageLabel(p.stage))}</dd><dt>Package</dt><dd>${p.package ? esc(p.package) : '<span class="muted">None</span>'}</dd>
+        <dt>Quotes due</dt><dd>${p.rfq_deadline ? esc(fmtDate(p.rfq_deadline)) : '<span class="muted">Not set</span>'}</dd><dt>Suppliers</dt><dd>${vs.length}</dd><dt>Emails sent</dt><dd>${sent}</dd><dt>Quotes received</dt><dd>${resp.length}</dd></dl></section>
+      <section class="card"><div class="card-h"><h2>Recent activity</h2><button class="linkbtn" data-a="tab" data-t="Audit">All</button></div>
+        ${activity.length ? `<ul class="feed">${activity.map((a) => `<li><span>${esc(a.action.replaceAll("_", " "))}</span><span class="muted nowrap">${esc(new Date(a.created_at).toLocaleDateString(undefined, { day: "numeric", month: "short" }))}</span></li>`).join("")}</ul>` : '<p class="small muted" style="margin:0">Nothing has happened yet.</p>'}</section>
+    </aside></div>
   </main>
 
-  <aside class="assist" aria-label="Assistant">
-    <div class="a-head"><div><strong>Assistant</strong><div class="small muted">Ask about this purchase</div></div><span class="grow"></span><button data-a="hideChat" aria-label="Hide the assistant">Hide</button></div>
+  <aside class="assist ${S.chatOpen ? "open" : ""}" aria-label="Assistant" ${S.chatOpen ? "" : "inert"}>
+    <div class="a-head"><div><strong>Assistant</strong><div class="small muted">Ask about this purchase</div></div><span class="grow"></span><button data-a="toggleChat" aria-label="Close the assistant">Close</button></div>
     <div class="chat" role="log" aria-live="polite">${chatMsgs.length ? chatMsgs.map((m) => `<div class="msg ${m.role}">${esc(m.content)}</div>`).join("") : `<div class="empty-chat"><strong>How can I help?</strong>I can explain where this purchase stands, compare the quotes, or draft the next email.<div class="suggest"><button data-a="say" data-say="What is the status?">Where does this purchase stand?</button><button data-a="say" data-say="compare">Compare the quotes</button><button data-a="say" data-say="What do you need from me?">What do you need from me?</button></div></div>`}</div>
     <div class="a-in"><input id="chat-in" aria-label="Message the assistant" placeholder="Ask or instruct…"><button data-a="chat">Send</button></div>
   </aside>
-  <button class="chat-open-btn" data-a="showChat">${ICON.chat} Assistant</button>
+  ${S.chatOpen ? '<div class="scrim chat-scrim" data-a="toggleChat"></div>' : ""}
 
   ${S.drawer ? `<div class="scrim" data-a="closeDrawer"></div><section class="drawer ${["Compare", "Vendors", "Responses"].includes(S.drawer) ? "wide" : ""}" role="dialog" aria-modal="true" aria-label="${esc(TABLABEL[S.drawer])}"><div class="drawer-head"><h2>${esc(TABLABEL[S.drawer])}</h2>
     <div class="dtabs">${tabsFor.map((t) => `<button class="${t === S.drawer ? "on" : ""}" data-a="tab" data-t="${t}">${TABLABEL[t]}</button>`).join("")}</div>
@@ -588,8 +618,7 @@ const ACT = {
   retry: () => render(true),
   showTok: () => { const i = document.getElementById("tok-in"), b = document.querySelector("[data-a=showTok]"); if (!i) return; const show = i.type === "password"; i.type = show ? "text" : "password"; if (b) b.textContent = show ? "Hide" : "Show"; },
   newPurchase: () => { S.tmp.newOpen = !S.tmp.newOpen; render(true); if (S.tmp.newOpen) setTimeout(() => { const el = document.getElementById("start"); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); const n = document.getElementById("np-name"); if (n) n.focus(); }, 60); },
-  hideChat: () => { S.chatOff = true; S.chatOpen = false; localStorage.gmt_chat_off = "1"; render(true); },
-  showChat: () => { S.chatOff = false; S.chatOpen = true; localStorage.gmt_chat_off = "0"; render(true); },
+  toggleChat: () => { S.chatOpen = !S.chatOpen; render(true); if (S.chatOpen) setTimeout(() => { const i = document.getElementById("chat-in"); if (i) i.focus(); }, 80); },
   closeGates: () => { S.tmp.gates = null; render(true); },
   gateSet: async (el) => { const g = S.tmp.gates; S.tmp.gates = { ...(await api(`/projects/${pid()}/vendors/${g.vendorId}/gates`, "PUT", { answers: { [el.dataset.id]: { answer: el.dataset.v } } })), vendorId: g.vendorId }; render(true); },
   askGates: async () => { const r = await api(`/projects/${pid()}/questionnaire`, "POST"); flash(r.drafted ? `Drafted a compliance questionnaire for ${r.drafted} supplier(s). Open Review & approve to send it.` : "Every supplier that has replied has already answered, or none has replied yet.", r.drafted ? "ok" : "info"); },
