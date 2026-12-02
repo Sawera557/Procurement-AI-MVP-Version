@@ -93,6 +93,28 @@ window.addEventListener("hashchange", route);
 
 /* ------------------------------------------------------------------ rendering */
 let rendering = false;
+// Typed-but-unsaved values, keyed by element id. force-renders after a save use the saved data instead (fields that were
+// submitted are cleared by the caller), so this only protects the background refresh and partial edits.
+function formState() {
+  const st = {};
+  document.querySelectorAll("#app input[id], #app textarea[id], #app select[id]").forEach((el) => {
+    if (el.type === "file" || el.type === "password" && !el.value) return;
+    st[el.id] = el.type === "checkbox" || el.type === "radio" ? el.checked : el.value;
+  });
+  const ae = document.activeElement;
+  st.__focus = ae && ae.id ? [ae.id, ae.selectionStart, ae.selectionEnd] : null;
+  st.__radios = [...document.querySelectorAll("#app input[type=radio]:checked")].map((r) => [r.name, r.value]);
+  return st;
+}
+function restoreForm(st) {
+  Object.entries(st).forEach(([id, v]) => {
+    if (id.startsWith("__")) return;
+    const el = document.getElementById(id); if (!el || el.type === "file") return;
+    if (el.type === "checkbox" || el.type === "radio") el.checked = v; else if (v !== "" && !el.value) el.value = v;
+  });
+  (st.__radios || []).forEach(([n, v]) => { const r = document.querySelector(`#app input[type=radio][name="${n}"][value="${v}"]`); if (r) r.checked = true; });
+  if (st.__focus) { const el = document.getElementById(st.__focus[0]); if (el) { el.focus(); try { el.setSelectionRange(st.__focus[1], st.__focus[2]); } catch (e) {} } }
+}
 async function render(force) {
   const ae = document.activeElement;
   if (!force && ae && /INPUT|TEXTAREA|SELECT/.test(ae.tagName)) return; // never clobber typing
@@ -101,11 +123,15 @@ async function render(force) {
   try {
     const html = S.pid ? await projectPage() : S.page === "suppliers" ? await suppliersPage() : S.page === "settings" ? await settingsPage() : S.page === "help" ? helpPage() : await homePage();
     if (!force && html === S.lastHtml) return;  // nothing changed: leave the page alone (no flicker, no replayed animations)
+    const ae2 = document.activeElement;
+    if (!force && ae2 && /INPUT|TEXTAREA|SELECT/.test(ae2.tagName)) return; // focus moved into a field while the page was loading
+    const keep = formState();  // anything half-typed survives the redraw
     const sc = window.scrollY, ds = ($(".drawer-body") || {}).scrollTop || 0;
     const animKey = `${S.pid}|${S.drawer}|${S.popKey}`;
     const same = S.lastAnim === animKey; S.lastAnim = animKey; S.lastHtml = html;
     $("#app").className = "app" + (same ? " still" : "");  // entrance animations only the first time something appears
     $("#app").innerHTML = html;
+    if (!force) restoreForm(keep);
     window.scrollTo(0, sc);
     const c = $(".chat"); if (c) c.scrollTop = c.scrollHeight;
     const db = $(".drawer-body"); if (db) db.scrollTop = ds;
@@ -242,11 +268,13 @@ const todoRow = (b, p) => {
     ctl = `<div class="inline-form"><input id="owner-email" aria-label="Your email" placeholder="you@yourcompany.com" value="${esc(p.manager_email || "")}"><button data-a="sendCode">${S.tmp.codeSent || p.manager_email ? "Send a new code" : "Send code"}</button></div>
       ${S.tmp.codeSent || p.manager_email ? `<div class="inline-form"><input id="owner-code" aria-label="6-digit code" placeholder="6-digit code from the email" inputmode="numeric"><button data-a="confirmCode">Confirm</button></div>` : ""}`;
   } else if (b.code === "gmail_not_connected" || b.code === "gmail_simulated") {
-    const form = `<div class="inline-form"><input id="gm-addr" aria-label="Gmail address" placeholder="gmail address suppliers will hear from" value="${esc(p.gmail_address || "")}"></div>
-      <div class="inline-form"><input id="gm-key" type="password" autocomplete="off" aria-label="Maton API key" placeholder="Maton API key for this Gmail"><button data-a="gmailInline">Connect Gmail</button></div>
-      <div class="small muted">The key is stored encrypted for this purchase only and is never shown again.</div>`;
-    ctl = S.googleOk ? `<div class="inline-form"><button data-a="googleConnect">Connect with Google</button></div><div class="small muted">You approve on Google's own page. Nothing is read except replies to emails sent from here.</div>
-      <details class="more"><summary>Use a Maton key instead</summary>${form}</details>` : form;
+    ctl = S.googleOk ? `<div class="inline-form"><button data-a="googleConnect">Connect with Google</button></div><div class="small muted">One click: you approve on Google's own page. Nothing is read except replies to emails sent from here.</div>`
+      : `<div class="small muted">Google sign-in is not switched on for this server yet. Ask your administrator to add the Google client ID and secret.</div>`;
+  } else if (b.code === "budget_unconfirmed") {
+    ctl = `<div class="inline-form"><input id="bud-amt" aria-label="Budget ceiling" inputmode="decimal" placeholder="Budget ceiling, e.g. 5000000"><button data-a="budgetSet">Confirm budget</button></div>
+      <div class="small"><a href="#" data-a="budgetNone">There is no budget ceiling</a></div>`;
+  } else if (b.code === "competing_quotes_unconfigured") {
+    ctl = `<div class="inline-form"><button data-a="cqSet" data-v="0">Keep other quotes private</button><button class="ghost" data-a="cqSet" data-v="1">Allow mentioning that other quotes exist</button></div>`;
   } else if (b.code === "legal_act_unconfirmed") ctl = `<button class="ghost sm" data-a="tab" data-t="Contracts">Open legal step</button>`;
   else if (act.kind === "tab") ctl = `<button class="ghost sm" data-a="tab" data-t="${esc(act.target)}">${esc(act.label)}</button>`;
   return `<li class="todo ${b.severity === "blocker" ? "must" : "soft"}"><span class="box" aria-hidden="true"></span><div class="tb"><strong>${esc(TODO_TITLE[b.code] || b.title)}</strong><div class="small muted">${esc(b.detail)}</div>${ctl}</div></li>`;
@@ -700,6 +728,11 @@ const ACT = {
   gmailInline: guard(async () => { const r = await api(`/projects/${pid()}/outreach/connect-gmail`, "POST", { address: val("gm-addr"), api_key: val("gm-key") }); flash(r.simulated ? "Saved, but without a Maton key emails are only recorded, never delivered." : "Gmail connected: " + r.address, r.simulated ? "warn" : "ok"); render(true); }),
   gmail: async () => { const r = await api(`/projects/${pid()}/outreach/connect-gmail`, "POST", { address: val("gmail"), api_key: val("gmail-key") }); flash(r.simulated ? "Connected in SIMULATED mode (no client Maton key saved, nothing will really be sent)." : "Connected: " + r.address, "ok"); render(true); },
   reuseGmail: guard(async (el) => { if (!confirm(`Use ${el.dataset.addr} (and its saved Maton key) for this purchase too?`)) return; await api(`/projects/${pid()}/outreach/gmail-reuse`, "POST", { from_project_id: +el.dataset.from, confirm: true }); flash("Gmail connected from your earlier purchase.", "ok"); render(true); }),
+  budgetSet: guard(async () => { const n = parseFloat(String(val("bud-amt")).replace(/[^0-9.]/g, "")); if (!(n > 0)) { flash("Enter the budget ceiling as a number, or choose \"There is no budget ceiling\".", "warn"); return; }
+    await api(`/projects/${pid()}/requirements`, "POST", { category: "budget", text: "Maximum budget " + n.toLocaleString("en-GB"), non_negotiable: true, constraint: { field: "price", op: "max", value: n } });
+    await api(`/projects/${pid()}/settings`, "PATCH", { budget_confirmed: true }); flash("Budget confirmed. It stays internal and is never sent to suppliers.", "ok"); render(true); }),
+  budgetNone: guard(async () => { await api(`/projects/${pid()}/settings`, "PATCH", { budget_confirmed: true }); flash("Recorded: no budget ceiling.", "ok"); render(true); }),
+  cqSet: guard(async (el) => { await api(`/projects/${pid()}/settings`, "PATCH", { competing_quotes_configured: true, competing_quotes_allowed: el.dataset.v === "1" }); flash("Competing-quote policy saved.", "ok"); render(true); }),
   saveTpl: async () => { await api(`/projects/${pid()}/settings`, "PATCH", { email_template: val("tpl"), signature: val("sig") }); flash("Saved.", "ok"); },
   genTpl: async () => { await api(`/projects/${pid()}/outreach/template/generate`, "POST"); render(true); },
   openEmail: (el) => { S.tmp.email = S.tmp.email == el.dataset.id ? null : +el.dataset.id; render(true); },
@@ -720,8 +753,8 @@ const ACT = {
   saveBounds: async () => { await api(`/projects/${pid()}/negotiation`, "PUT", { approved: chk("b-ap"), topics: [...document.querySelectorAll(".b-topic:checked")].map((c) => c.dataset.t), max_discount_pct: +val("b-disc"), max_rounds: +val("b-rounds"), auto_send: chk("b-auto") }); flash("Boundaries saved and logged.", "ok"); },
   choose: async (el) => { if (!confirm(`Select ${el.dataset.n} as the preferred vendor? This records your decision; no purchase is made.`)) return; await api(`/approvals/${el.dataset.id}/decide`, "POST", { decision: "approved", data: { vendor_id: +el.dataset.v } }); S.drawer = null; flash("Vendor selected.", "ok"); },
   meeting: async () => { const r = await api(`/projects/${pid()}/vendors/${S.p.selected_vendor_id}/meeting`, "POST", { slots: val("slots").split("\n").map((s) => s.trim()).filter(Boolean) }); flash(`Meeting request drafted (approval #${r.approval_id}), approve it in Overview.`, "ok"); },
-  legal: async (el) => { await api(`/contracts/${el.dataset.id}/legal-decision`, "POST", { decision: el.dataset.d, by: val("lg-by"), comment: val("lg-c") }, { "X-Legal-Token": tok.legal }); flash("Decision recorded: " + el.dataset.d, "ok"); },
-  act: async (el) => { await api(`/projects/${pid()}/legal-act`, "PUT", { status: el.dataset.s, by: val("act-by") }, { "X-Legal-Token": tok.legal }); render(true); },
+  legal: guard(async (el) => { if (!tok.legal) { flash("Only GMT legal can record this. Enter the legal token first (Settings > Access tokens).", "warn"); return; } await api(`/contracts/${el.dataset.id}/legal-decision`, "POST", { decision: el.dataset.d, by: val("lg-by"), comment: val("lg-c") }, { "X-Legal-Token": tok.legal }); flash("Decision recorded: " + el.dataset.d, "ok"); }),
+  act: guard(async (el) => { if (!tok.legal) { flash("Only GMT legal can record this. Enter the legal token first (Settings > Access tokens).", "warn"); return; } await api(`/projects/${pid()}/legal-act`, "PUT", { status: el.dataset.s, by: val("act-by") }, { "X-Legal-Token": tok.legal }); render(true); }),
 };
 const shareVals = () => Object.fromEntries([...document.querySelectorAll(".share")].map((c) => [c.dataset.k, c.checked]));
 

@@ -23,6 +23,9 @@ def _enable(monkeypatch):
 
 
 def test_start_needs_configuration_then_returns_googles_page(client, monkeypatch):
+    s = get_settings()
+    monkeypatch.setattr(s, "google_client_id", "")
+    monkeypatch.setattr(s, "google_client_secret", "")
     p = client.post("/api/projects", json={"name": "Google test"}).json()
     assert client.post(f"/api/projects/{p['id']}/outreach/google/start", json={}).status_code == 400
     _enable(monkeypatch)
