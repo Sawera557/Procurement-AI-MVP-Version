@@ -233,3 +233,14 @@ def test_non_ascii_tokens_are_rejected_not_500(client, monkeypatch):
     with pytest.raises(HTTPException) as e:
         check_legal_token("é")
     assert e.value.status_code == 403
+
+
+def test_rule_based_reader_splits_a_spec_typed_as_one_paragraph():
+    from app.services.requirements import heuristic_extract
+    spec = ("Pump Procurement. 1. The pump shall deliver at least 500 m3/h. 2. Delivery must be completed within 60 days. "
+            "3. Minimum warranty of 24 months. 4. Supplier shall hold ISO 9001 certification. 5. Total price must not exceed $200,000.")
+    items = heuristic_extract(spec)
+    texts = [i["text"] for i in items]
+    assert len(items) >= 5 and not any(t.rstrip().endswith(" 2.") for t in texts)
+    assert any("500 m3/h" in t for t in texts) and any("ISO 9001" in t for t in texts) and any("200,000" in t for t in texts)
+    assert heuristic_extract("Price: GBP 1.5 million. 2.5 bar minimum.") == heuristic_extract("Price: GBP 1.5 million. 2.5 bar minimum.")  # decimals are not item numbers

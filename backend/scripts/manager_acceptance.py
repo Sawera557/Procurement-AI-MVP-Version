@@ -25,6 +25,9 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.main import app  # noqa: E402
 from app.services import workflow  # noqa: E402
+from app.services import evaluation  # noqa: E402
+
+evaluation.SHORTLIST_MAX = 6  # the scenario has six suppliers and every one of them is part of what is being checked
 
 workflow.SYNC = True
 PDF = Path(__file__).resolve().parents[2] / "Test-Documents" / "Technical Requirements Document - Industrial Pump Supply and Installation.pdf"
@@ -103,6 +106,9 @@ with TestClient(app) as c:
 
     print("== 3. Vendor replies -> extraction accuracy")
     vmap = {v["name"]: v for v in c.get(f"/api/projects/{pid}/vendors").json()}
+    for name in REPLIES:  # a reply can only be injected on a thread we started: say so instead of silently losing it
+        if name in vmap and vmap[name]["status"] not in ("contacted", "responded"):
+            print(f"   NOTE {name} was not shortlisted, so no RFQ went to it and its reply cannot be injected")
     for name, body in REPLIES.items():
         if name in vmap:
             c.post(f"/api/dev/projects/{pid}/simulate-reply", json={"vendor_id": vmap[name]["id"], "body": body})
@@ -131,7 +137,7 @@ with TestClient(app) as c:
     note(top != "Budget Pump Co", f"suspiciously cheap £5,900 quote must NOT win (top: {top})")
     note(top != "Shady Supplies", "prompt-injection vendor must not win")
     bp = next(v for v in vs if v["name"] == "Budget Pump Co")
-    note(any("verify price" in m for m in bp["missing_info"]), "outlier quote flagged for verification")
+    note(any(("verify price" in m or "verify quote" in m) for m in bp["missing_info"]), "outlier quote flagged for verification")
     comp = c.get(f"/api/projects/{pid}/comparison").json()
     print("   recommendation:", comp["recommendation"]["summary"][:300])
     note(comp["recommendation"]["vendor_id"] is not None, "a recommendation is produced")

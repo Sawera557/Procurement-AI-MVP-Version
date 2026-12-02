@@ -130,6 +130,8 @@ def _sentences(par: str) -> list[str]:
 def heuristic_extract(text: str) -> list[dict]:
     """No-LLM fallback. Understands key/value tables ("Quantity" / "3 Units"), bullet lists under a lead-in line
     ("The supplier must provide:") and section headings, so values keep their labels."""
+    # a spec typed as one paragraph ("1. The pump shall ... 2. Delivery must ...") is split into its numbered items first
+    text = re.sub(r"(?<=[.;:!?])[ \t]+(?=\d{1,2}[.)][ \t]+[A-Z])", "\n", text)
     lines = [_clean(l) for l in text.splitlines()]
     lines = [l for l in lines if l]
     out, seen = [], set()

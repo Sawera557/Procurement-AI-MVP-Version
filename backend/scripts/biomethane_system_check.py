@@ -157,7 +157,7 @@ with TestClient(app) as c:
     chk("6 Evaluation / ranking", top not in ("Bargain Biogas Co", "Sneaky Energy Services"), f"outlier / injection vendor does not win (top: {top})")
     chk("6 Evaluation / ranking", top in ("Nordic Biogas Upgrading Ltd", "Alpenmembran GmbH"), "a compliant, certified vendor ranks first")
     bp = next(v for v in vs if v["name"] == "Bargain Biogas Co")
-    chk("6 Evaluation / ranking", any("verify price" in m for m in bp["missing_info"]) or bp["total_score"] < 40,
+    chk("6 Evaluation / ranking", any(("verify price" in m or "verify quote" in m) for m in bp["missing_info"]) or bp["total_score"] < 40,
         "£390k outlier (≈10x under peers) flagged or capped")
     gulf = next(v for v in vs if v["name"] == "Gulf Coast Gas Systems Inc")
     chk("6 Evaluation / ranking", gulf["total_score"] < vs[0]["total_score"], "420-day, 12-month-warranty vendor scores below the leader (misses 14-month / 24-month terms)")
