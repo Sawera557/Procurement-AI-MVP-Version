@@ -22,6 +22,20 @@ PRESETS = {  # one-click priorities for the manager; each sums to 1.0
 }
 
 
+CERT_CAP_FLOOR = 60.0  # nothing confirmed; each confirmed certificate raises the ceiling until every one is confirmed (then there is no cap)
+
+
+def certificate_cap(compliance: dict) -> tuple[float | None, int, int]:
+    """(cap, open, total) for the mandatory certificates in a supplier's compliance results. The ceiling rises with every confirmed certificate:
+    none confirmed = 60, half confirmed = 80, all confirmed = no cap, so a supplier that confirmed most of them is not held level with one that confirmed none."""
+    certs = [c for c in compliance.values() if c.get("category") == "certification"]
+    open_ = sum(1 for c in certs if c["result"] == "unknown")
+    if not certs or not open_:
+        return None, 0, len(certs)
+    confirmed = sum(1 for c in certs if c["result"] == "pass")
+    return round(CERT_CAP_FLOOR + (100 - CERT_CAP_FLOOR) * confirmed / len(certs), 1), open_, len(certs)
+
+
 def weights_for(project: Project) -> dict[str, float]:
     """The purchase's own priorities (normalised to sum to 1), or the defaults."""
     w = {k: float((project.score_weights or {}).get(k, 0) or 0) for k in WEIGHTS}
@@ -251,10 +265,10 @@ def score_vendors(db: Session, project: Project, reshortlist: bool = True) -> li
             total = min(total, 40.0)
             basis["security"] = "Reply contained instructions aimed at the AI (ignored). Review this vendor manually"
             missing.append("manual review: reply tried to instruct the AI")
-        unk_certs = [c for c in comp.values() if c["result"] == "unknown" and c.get("category") == "certification"]
-        if unk_certs and v.status in ("responded",) and not fails:
-            total = min(total, 60.0)  # an unconfirmed mandatory certificate cannot outrank a vendor that confirmed theirs
-            basis["certifications"] = f"{len(unk_certs)} mandatory certificate(s) not confirmed in the reply"
+        cap, n_open, n_cert = certificate_cap(comp)
+        if cap is not None and v.status in ("responded",) and not fails:
+            total = min(total, cap)  # a supplier that has not confirmed a mandatory certificate cannot outrank one that confirmed all of theirs
+            basis["certifications"] = f"{n_open} of {n_cert} mandatory certificate(s) not confirmed in the reply (score held at {cap:.0f} until they are)"
         unknown = [c["text"][:70] for c in comp.values() if c["result"] == "unknown"]
         if unknown and v.status in ("responded",):
             missing.append(f"confirmation of {len(unknown)} non-negotiable requirement{'s' if len(unknown) > 1 else ''} (listed under Not yet confirmed)"

@@ -203,7 +203,7 @@ def build_workbook(db: Session, project: Project) -> bytes:
     ws.cell(r1, 1, "How to read this report").font = Font(name=FONT, bold=True, size=12, color=NAVY)
     notes = [
         ("Scoring weights", " | ".join(f"{n} {int(WEIGHTS[k] * 100)}%" for k, n, _ in FACTORS)),
-        ("Caps", "A vendor that fails a non-negotiable, or whose reply tries to instruct the AI, is capped at 40; an unconfirmed mandatory certificate caps at 60."),
+        ("Caps", "A vendor that fails a non-negotiable, or whose reply tries to instruct the AI, is capped at 40; an unconfirmed mandatory certificate caps at 60 (rising to no cap as each one is confirmed)."),
         ("Score basis", "'Quoted' = based on a real quotation. 'Preliminary' = public evidence only (cost and delivery are neutral placeholders): treat it as a lead, not a ranking. "
                         "Implausibly low quotes (under half the median) and replies that try to instruct the AI are NOT rewarded on cost or delivery."),
         ("Shortlist", "3 to 5 qualified vendors with no failed non-negotiable, best score first. Rejected vendors are never shortlisted."),
@@ -326,7 +326,7 @@ def build_workbook(db: Session, project: Project) -> bytes:
     ws["A3"].font = Font(name=FONT, bold=True, size=12, color=NAVY)
     method = [[n, WEIGHTS[k], how] for k, n, how in FACTORS]
     method.append(["Total", 1.0, "Sum of (metric score x weight), then caps: non-negotiable failure or an attempt to instruct the AI = max 40; "
-                                 "unconfirmed mandatory certificate = max 60."])
+                                 "unconfirmed mandatory certificate = max 60, rising 40 points as certificates are confirmed."])
     _table(ws, "Method", ["Metric", "Weight", "How it is calculated"], method, [24, 9, 100], top=4, style="TableStyleLight9")
     r0 = ws.max_row + 2
     ws.cell(r0, 1, "Per vendor, per metric").font = Font(name=FONT, bold=True, size=12, color=NAVY)

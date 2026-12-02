@@ -152,3 +152,42 @@ def test_prose_replies_use_the_model_only_with_verbatim_evidence(client, monkeyp
     with session_scope() as db:
         got = gates.read_reply(db, db.get(Project, p["id"]), reply)
     assert set(got) == {str(ids["atex"])} and got[str(ids["atex"])]["evidence"] == good["evidence"]
+
+
+def test_certificate_cap_rises_with_each_confirmed_certificate():
+    from app.services.evaluation import certificate_cap
+    cert = lambda r: {"category": "certification", "result": r, "text": "x"}
+    assert certificate_cap({}) == (None, 0, 0)                                              # no certificates asked: no cap
+    assert certificate_cap({"1": cert("pass"), "2": cert("pass")}) == (None, 0, 2)          # all confirmed: no cap
+    assert certificate_cap({"1": cert("unknown"), "2": cert("unknown")}) == (60.0, 2, 2)    # none confirmed: the old floor
+    assert certificate_cap({"1": cert("pass"), "2": cert("unknown")}) == (80.0, 1, 2)       # half confirmed: half way
+    assert certificate_cap({"1": cert("pass"), "2": cert("pass"), "3": cert("pass"), "4": cert("pass"), "5": cert("unknown")}) == (92.0, 1, 5)
+    assert certificate_cap({"1": {"category": "technical", "result": "unknown", "text": "x"}}) == (None, 0, 0)   # other open gates do not trigger it
+
+
+def test_a_supplier_that_confirmed_most_certificates_outranks_one_that_confirmed_none(client):
+    from app.db import session_scope
+    from app.models import Project, Requirement, Vendor, VendorResponse
+    from app.services.evaluation import score_vendors
+    p = client.post("/api/projects", json={"name": "Cap ladder"}).json()
+    certs = ["ATEX", "PED", "IEC 61511", "ISO 9001"]
+    with session_scope() as db:
+        ids = []
+        for c in certs:
+            r = Requirement(project_id=p["id"], category="certification", text=f"{c} certified", label=c, value="required", mandatory=True, priority="mandatory",
+                            non_negotiable=True, constraint={"field": "certifications", "op": "includes", "value": [c]}, issues=[])
+            db.add(r)
+            db.flush()
+            ids.append(r.id)
+        quote = {"price": 100000, "currency": "GBP", "delivery_days": 60, "warranty_months": 24}
+        for name, confirmed in (("Most", 3), ("None", 0)):
+            v = Vendor(project_id=p["id"], name=name, email=f"{name.lower()}@x.example", status="responded", previous_gmt_relationship=True)
+            db.add(v)
+            db.flush()
+            answers = {str(ids[i]): {"answer": "yes", "value": "", "source": "supplier", "evidence": "Q"} for i in range(confirmed)}
+            db.add(VendorResponse(project_id=p["id"], vendor_id=v.id, extracted={**quote, "gate_answers": answers}, missing=[]))
+        db.flush()
+        ranked = {v.name: v for v in score_vendors(db, db.get(Project, p["id"]), reshortlist=False)}
+        assert ranked["None"].total_score <= 60 and ranked["Most"].total_score <= 90
+        assert ranked["Most"].total_score > ranked["None"].total_score
+        assert "1 of 4 mandatory certificate(s) not confirmed" in ranked["Most"].score_basis["certifications"]
