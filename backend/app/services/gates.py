@@ -148,7 +148,9 @@ def state(db: Session, project: Project, vendor: Vendor) -> list[dict]:
         a = answers.get(str(r.id)) or {}
         out.append({"id": r.id, "text": rfq_text.describe(r), "category": r.category, "answer": a.get("answer") or "", "value": a.get("value") or "",
                     "source": a.get("source") or "", "evidence": a.get("evidence") or "", "askable": bool(rfq_text.rfq_line(r)),
-                    "result": result_for(a, r.constraint) if a.get("answer") else (vendor.compliance or {}).get(str(r.id), {}).get("result", "unknown")})
+                    "result": result_for(a, r.constraint) if a.get("answer") else (vendor.compliance or {}).get(str(r.id), {}).get("result", "unknown"),
+                    "partial": None if a.get("answer") else (vendor.compliance or {}).get(str(r.id), {}).get("partial"),
+                    "matched": (vendor.compliance or {}).get(str(r.id), {}).get("matched"), "needed": (vendor.compliance or {}).get(str(r.id), {}).get("needed")})
     return out
 
 

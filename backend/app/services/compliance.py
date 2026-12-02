@@ -60,6 +60,20 @@ def infer_constraint(text: str, category: str) -> dict:
     return {}
 
 
+def includes_counts(constraint: dict, data: dict) -> tuple[int, int] | None:
+    """(listed, required) for an 'includes' constraint such as a set of certificates; None when it does not apply or the quote lists none.
+    'ISO 9001:2015' counts as 'ISO 9001'."""
+    if not constraint or constraint.get("op") != "includes" or "field" not in constraint:
+        return None
+    got, want = data.get(constraint["field"]), constraint.get("value")
+    if got in (None, "", []):
+        return None
+    norm = lambda c: re.sub(r"[\s\-:]", "", str(c)).lower()
+    have = {norm(c) for c in (got if isinstance(got, list) else [got])}
+    need = {norm(c) for c in (want if isinstance(want, list) else [want])}
+    return sum(1 for n in need if any(h.startswith(n) for h in have)), len(need)
+
+
 def check_constraint(constraint: dict, data: dict) -> str:
     """Return 'pass' | 'fail' | 'unknown'."""
     if not constraint or "field" not in constraint:
@@ -74,13 +88,10 @@ def check_constraint(constraint: dict, data: dict) -> str:
         if op == "min":
             return "pass" if float(got) >= float(want) else "fail"
         if op == "includes":
-            have = {re.sub(r"[\s\-:]", "", str(c)).lower() for c in (got if isinstance(got, list) else [got])}
-            need = {re.sub(r"[\s\-:]", "", str(c)).lower() for c in (want if isinstance(want, list) else [want])}
-            # "ISO 9001:2015" satisfies "ISO 9001"
-            ok = all(any(h.startswith(n) for h in have) for n in need)
+            matched, needed = includes_counts(constraint, data)
             # A quotation's certificate list is rarely complete and "or national equivalent" cannot be matched by a code, so a missing
             # certificate is "not confirmed", never "fails": a supplier is not disqualified by what it did not mention.
-            return "pass" if ok else "unknown"
+            return "pass" if matched == needed else "unknown"
     except (TypeError, ValueError):
         return "unknown"
     return "unknown"
@@ -142,7 +153,11 @@ def evaluate_vendor_compliance(db: Session, vendor: Vendor) -> dict:
         answer = (data.get("gate_answers") or {}).get(str(r.id))  # the supplier's (or the manager's) explicit answer to the questionnaire wins
         if answer:
             result = result_for(answer, r.constraint)
-        results[str(r.id)] = {"text": r.text, "category": r.category, "result": result}
+        entry = {"text": r.text, "category": r.category, "result": result}
+        counts = includes_counts(r.constraint, data) if result == "unknown" and not answer else None
+        if counts and counts[0] > 0:  # some of the required standards are listed, not all: not confirmed, but not nothing either
+            entry.update(partial=round(counts[0] / counts[1], 2), matched=counts[0], needed=counts[1])
+        results[str(r.id)] = entry
     vendor.compliance = results
     return results
 

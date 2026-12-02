@@ -27,13 +27,15 @@ CERT_CAP_FLOOR = 60.0  # nothing confirmed; each confirmed certificate raises th
 
 def certificate_cap(compliance: dict) -> tuple[float | None, int, int]:
     """(cap, open, total) for the mandatory certificates in a supplier's compliance results. The ceiling rises with every confirmed certificate:
-    none confirmed = 60, half confirmed = 80, all confirmed = no cap, so a supplier that confirmed most of them is not held level with one that confirmed none."""
+    none confirmed = 60, half confirmed = 80, all confirmed = no cap, so a supplier that confirmed most of them is not held level with one that confirmed none.
+    A requirement that names several standards counts by the share the quote lists (1 of 3 listed = a third), because listing some is better than listing none;
+    it still shows as not confirmed until the supplier answers for the whole requirement."""
     certs = [c for c in compliance.values() if c.get("category") == "certification"]
     open_ = sum(1 for c in certs if c["result"] == "unknown")
     if not certs or not open_:
         return None, 0, len(certs)
-    confirmed = sum(1 for c in certs if c["result"] == "pass")
-    return round(CERT_CAP_FLOOR + (100 - CERT_CAP_FLOOR) * confirmed / len(certs), 1), open_, len(certs)
+    credit = sum(1.0 if c["result"] == "pass" else float(c.get("partial") or 0) if c["result"] == "unknown" else 0.0 for c in certs)
+    return round(CERT_CAP_FLOOR + (100 - CERT_CAP_FLOOR) * credit / len(certs), 1), open_, len(certs)
 
 
 def weights_for(project: Project) -> dict[str, float]:

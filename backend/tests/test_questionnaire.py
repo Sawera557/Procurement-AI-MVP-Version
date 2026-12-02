@@ -191,3 +191,54 @@ def test_a_supplier_that_confirmed_most_certificates_outranks_one_that_confirmed
         assert ranked["None"].total_score <= 60 and ranked["Most"].total_score <= 90
         assert ranked["Most"].total_score > ranked["None"].total_score
         assert "1 of 4 mandatory certificate(s) not confirmed" in ranked["Most"].score_basis["certifications"]
+
+
+def test_partial_certificate_lists_earn_partial_credit_but_stay_unconfirmed():
+    from app.services.compliance import check_constraint, includes_counts
+    from app.services.evaluation import certificate_cap
+    need = {"field": "certifications", "op": "includes", "value": ["ATEX 2014/34/EU", "1999/92/EC", "IEC 60079"]}
+    assert includes_counts(need, {"certifications": ["ATEX 2014/34/EU"]}) == (1, 3)
+    assert includes_counts(need, {"certifications": ["ATEX 2014/34/EU", "IEC 60079-10"]}) == (2, 3)     # "IEC 60079-10" counts as "IEC 60079"
+    assert includes_counts(need, {}) is None and includes_counts({"field": "x", "op": "min", "value": 1}, {"x": 5}) is None
+    assert check_constraint(need, {"certifications": ["ATEX 2014/34/EU"]}) == "unknown"                # still not confirmed
+    cert = lambda r, **k: {"category": "certification", "result": r, "text": "x", **k}
+    assert certificate_cap({"1": cert("unknown", partial=0.5), "2": cert("unknown")}) == (70.0, 2, 2)   # a quarter of the way: 60 + 40 * 0.5 / 2
+    assert certificate_cap({"1": cert("pass"), "2": cert("unknown", partial=0.5)}) == (90.0, 1, 2)       # one confirmed + half of the other
+
+
+def test_a_supplier_listing_some_standards_ranks_between_none_and_a_confirmed_one(client):
+    from app.db import session_scope
+    from app.models import Project, Requirement, Vendor, VendorResponse
+    from app.services.evaluation import score_vendors
+    p = client.post("/api/projects", json={"name": "Partial ladder"}).json()
+    sets = [["ATEX 2014/34/EU", "1999/92/EC", "IEC 60079"], ["PED 2014/68/EU", "ASME VIII"]]
+    with session_scope() as db:
+        ids = []
+        for i, codes in enumerate(sets):
+            r = Requirement(project_id=p["id"], category="certification", text=f"Standards {i}: " + ", ".join(codes), label=f"Standards {i}", value="required",
+                            mandatory=True, priority="mandatory", non_negotiable=True,
+                            constraint={"field": "certifications", "op": "includes", "value": codes}, issues=[])
+            db.add(r)
+            db.flush()
+            ids.append(r.id)
+        base = {"price": 100000, "currency": "GBP", "delivery_days": 60, "warranty_months": 24}
+        quotes = {"Full": {**base, "certifications": sum(sets, [])},                         # lists every standard: all confirmed, no cap
+                  "Some": {**base, "certifications": ["ATEX 2014/34/EU", "IEC 60079", "PED 2014/68/EU"]},   # 2 of 3 and 1 of 2 listed
+                  "None": {**base, "certifications": ["ISO 9001"]}}
+        for name, q in quotes.items():
+            v = Vendor(project_id=p["id"], name=name, email=f"{name.lower()}@x.example", status="responded", previous_gmt_relationship=True)
+            db.add(v)
+            db.flush()
+            db.add(VendorResponse(project_id=p["id"], vendor_id=v.id, extracted=q, missing=[]))
+        db.flush()
+        r = {v.name: v for v in score_vendors(db, db.get(Project, p["id"]), reshortlist=False)}
+        assert r["None"].total_score <= 60 < r["Some"].total_score <= 100
+        assert r["Full"].total_score >= r["Some"].total_score
+        assert "certifications" not in r["Full"].score_basis and "not confirmed" in r["Some"].score_basis["certifications"]
+        assert r["Some"].compliance[str(ids[0])]["partial"] == 0.67 and r["Some"].compliance[str(ids[0])]["matched"] == 2
+    vid = next(v for v in client.get(f"/api/projects/{p['id']}/vendors").json() if v["name"] == "Some")["id"]
+    g = {x["id"]: x for x in client.get(f"/api/projects/{p['id']}/vendors/{vid}/gates").json()["gates"]}
+    assert g[ids[0]]["result"] == "unknown" and (g[ids[0]]["matched"], g[ids[0]]["needed"]) == (2, 3)    # the checklist shows "2 of 3 standards listed"
+    client.put(f"/api/projects/{p['id']}/vendors/{vid}/gates", json={"answers": {str(ids[0]): {"answer": "yes"}}})
+    g = {x["id"]: x for x in client.get(f"/api/projects/{p['id']}/vendors/{vid}/gates").json()["gates"]}
+    assert g[ids[0]]["result"] == "pass" and g[ids[0]]["partial"] is None                                 # an answer replaces the partial match
