@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
-from ..integrations import maton
+from ..integrations import google_oauth, maton
 from . import maton_keys
 from ..models import Approval, Document, OutreachEmail, Project, Requirement, Vendor
 
@@ -74,16 +74,16 @@ def project_blockers(db: Session, p: Project) -> list[dict]:
 
     if p.stage in ("outreach", "evaluation", "vendor_discovery", "requirements") or not _sent_any(db, p):
         if not p.gmail_connected:
-            why = ("Maton is not configured on the server (paste the client Maton API key below), so the account cannot be detected; "
-                   "you can still record the address you will send from." if not maton_keys.has_key(db, p.id) else
-                   "Supplier emails are sent from your Gmail, one approved message at a time.")
+            why = ("Click Connect with Google and approve on Google's own page. Supplier emails are then sent from your Gmail, one approved message at a time."
+                   if google_oauth.configured() else
+                   "Google sign-in is not set up on this server yet. An administrator needs to add the Google OAuth client ID and secret.")
             out.append(_b("gmail_not_connected", "Connect Gmail",
                           "Suppliers cannot be contacted until Gmail is connected. " + why,
                           _action("Connect Gmail", "api", f"/projects/{p.id}/outreach/connect-gmail", needs_input="address")))
         elif not maton_keys.has_key(db, p.id):
             out.append(_b("gmail_simulated", "Gmail is in simulation mode",
-                          "Gmail is recorded as connected but the client Maton key is not set, so emails are recorded and never delivered.",
-                          _action("Configure Maton", "external", "Paste the client Maton API key in Outreach > Connect Gmail"),
+                          "This Gmail address is recorded but not signed in, so emails are recorded and never delivered.",
+                          _action("Connect with Google", "external", "Click Connect with Google on the purchase page"),
                           severity="warning"))
         if not budget_confirmed(db, p):
             out.append(_b("budget_unconfirmed", "Confirm the budget",

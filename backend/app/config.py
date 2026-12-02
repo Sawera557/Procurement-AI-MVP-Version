@@ -106,7 +106,7 @@ class Settings(BaseSettings):
     chase_after_days: int = 5  # a supplier that has not replied this long after our last email is due a chaser draft
 
     # Scheduler
-    enable_scheduler: bool = True
+    enable_scheduler: bool = Field(default_factory=lambda: not __import__("os").environ.get("VERCEL"))  # background jobs cannot run in a serverless function
     response_worker_minutes: int = 5
     evaluation_worker_minutes: int = 10
     agentmail_poll_minutes: int = 2
