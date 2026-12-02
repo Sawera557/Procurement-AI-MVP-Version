@@ -374,7 +374,8 @@ def _extract_requirements(db: Session, project: Project) -> list[Requirement]:
         constraint = infer_constraint(s["text"], s["category"]) or req_normalize.constraint_for(s)
         r = Requirement(project_id=project.id, category=s["category"], text=s["text"], mandatory=s["priority"] == "mandatory",
                         constraint=constraint, source_document_id=single_doc, source_excerpt=s["excerpt"],
-                        label=s["label"], value=s["value"], unit=s["unit"], operator=s["operator"], priority=s["priority"],
+                        label=str(s["label"] or "")[:120], value=str(s["value"] or "")[:200], unit=str(s["unit"] or "")[:40],
+                        operator=s["operator"] if s["operator"] in (">=", "<=", "=") else "", priority=str(s["priority"] or "info")[:12],
                         normalized=s["normalized"], issues=s["issues"])
         db.add(r)
         created.append(r)

@@ -92,7 +92,7 @@ function route() {
 window.addEventListener("hashchange", route);
 
 /* ------------------------------------------------------------------ rendering */
-let rendering = false;
+let rendering = false, renderAgain = false;
 // Typed-but-unsaved values, keyed by element id. force-renders after a save use the saved data instead (fields that were
 // submitted are cleared by the caller), so this only protects the background refresh and partial edits.
 function formState() {
@@ -118,10 +118,12 @@ function restoreForm(st) {
 async function render(force) {
   const ae = document.activeElement;
   if (!force && ae && /INPUT|TEXTAREA|SELECT/.test(ae.tagName)) return; // never clobber typing
-  if (rendering) return;
+  if (rendering) { if (force) renderAgain = true; return; }  // a click that arrives mid-refresh must not be swallowed
   rendering = true;
+  const routeKey = location.hash;
   try {
     const html = S.pid ? await projectPage() : S.page === "suppliers" ? await suppliersPage() : S.page === "settings" ? await settingsPage() : S.page === "help" ? helpPage() : await homePage();
+    if (location.hash !== routeKey) { renderAgain = true; return; }  // the user navigated while this page was loading: drop it
     if (!force && html === S.lastHtml) return;  // nothing changed: leave the page alone (no flicker, no replayed animations)
     const ae2 = document.activeElement;
     if (!force && ae2 && /INPUT|TEXTAREA|SELECT/.test(ae2.tagName)) return; // focus moved into a field while the page was loading
@@ -140,7 +142,7 @@ async function render(force) {
     $("#app").className = "app";
     $("#app").innerHTML = e.status === 401 ? loginCard(tok.api ? "That access token was not accepted. Please try again." : "")
       : `<div class="login"><div class="card"><h1>Something went wrong</h1><p class="muted">${esc(e.message)}</p><div class="row"><button data-a="retry">Try again</button><a href="#/">Back to all purchases</a></div></div></div>`;
-  } finally { rendering = false; }
+  } finally { rendering = false; if (renderAgain) { renderAgain = false; render(true); } }
 }
 // Background refresh: slower and only while the tab is visible. Every refresh is several API calls, and each open tab used to
 // do that every 5 seconds even when nobody was looking, which is what exhausted the database connections.

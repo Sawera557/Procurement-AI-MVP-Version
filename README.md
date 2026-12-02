@@ -4,9 +4,9 @@ An AI procurement employee for GMT Energy. It reads a technical specification, f
 quotations (only with the manager's approval), reads and compares the replies, drafts negotiation, and hands a
 recommendation back to the manager and contract analysis to legal. **The AI recommends and drafts. People decide and approve.**
 
-## How to use it (video with voiceover)
+## How to use it (full-screen video with voiceover)
 
-A 2.5 minute walkthrough with narration: sign in, drop in the specification, answer the questions, connect Gmail with one click, confirm budget and legal, approve the cold email, read the quote, compare, choose a supplier, check the contract, and legal's approval. Test data only; supplier emails were redirected to a test inbox.
+A 4.5 minute full-screen walkthrough with narration. It follows one purchase from specification to legal-approved contract: sign in, drop in the specification, answer the questions, one-click Gmail, budget and legal, review and approve the cold email, read the supplier's quote, compare, choose, check the contract, legal's approval. It then tours every part of the finished product: Purchases, Suppliers, Settings, Help, and inside a purchase the summary, documents, requirements, suppliers, replies, comparison and audit trail. Test data only; supplier emails were redirected to a test inbox.
 
 <video src="docs/demo/procurement-ai-how-to-use.mp4" poster="docs/demo/poster.jpg" controls width="100%"></video>
 
