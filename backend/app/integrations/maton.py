@@ -38,6 +38,9 @@ def _headers(app: str = "", creds: dict | None = None) -> dict:
     if app == "google-mail":
         if not gmail_live(creds):
             raise MatonError("No Maton key is saved for this project's Gmail.")
+        if creds.get("provider") == "google":
+            from . import google_oauth
+            return {"Authorization": f"Bearer {google_oauth.access_token(creds['key'])}"}
         key, conn = creds["key"], creds.get("conn", "")
     else:
         key, conn = s.maton_api_key, s.maton_connection_id
@@ -47,13 +50,16 @@ def _headers(app: str = "", creds: dict | None = None) -> dict:
     return h
 
 
-def _url(app: str, path: str) -> str:
+def _url(app: str, path: str, creds: dict | None = None) -> str:
+    if app == "google-mail" and creds and creds.get("provider") == "google":
+        from . import google_oauth
+        return f"{google_oauth.GMAIL_BASE}/{path.lstrip('/')}"
     return f"{get_settings().maton_gateway_url.rstrip('/')}/{app}/{path.lstrip('/')}"
 
 
 def _req(method: str, app: str, path: str, **kw):
     creds = kw.pop("creds", None)
-    r = httpx.request(method, _url(app, path), headers={**_headers(app, creds), **kw.pop("headers", {})}, timeout=60, **kw)
+    r = httpx.request(method, _url(app, path, creds), headers={**_headers(app, creds), **kw.pop("headers", {})}, timeout=60, **kw)
     if r.status_code >= 400:
         raise MatonError(f"Maton {app} {method} {path} -> {r.status_code}: {r.text[:300]}")
     return r.json() if r.content else {}

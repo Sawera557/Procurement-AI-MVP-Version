@@ -55,13 +55,32 @@ def set_key(db: Session, project_id: int, api_key: str, connection_id: str = "")
     return row
 
 
+GOOGLE = "google:"
+
+
+def set_google(db: Session, project_id: int, refresh_token: str) -> ProjectMatonKey:
+    """Store a Google OAuth refresh token for this project's Gmail (same table and encryption as a Maton key)."""
+    row = db.scalar(select(ProjectMatonKey).where(ProjectMatonKey.project_id == project_id))
+    if not row:
+        row = ProjectMatonKey(project_id=project_id)
+        db.add(row)
+    row.key_enc = _cipher().encrypt((GOOGLE + refresh_token).encode()).decode()
+    row.connection_id = ""
+    row.last4 = "OAuth"
+    db.flush()
+    return row
+
+
 def creds(db: Session, project_id: int) -> dict | None:
     """{"key", "conn"} for this project's Gmail, or None (then Gmail is simulated). Never falls back to another project."""
     row = db.scalar(select(ProjectMatonKey).where(ProjectMatonKey.project_id == project_id))
     if not row or not row.key_enc:
         return None
     try:
-        return {"key": _cipher().decrypt(row.key_enc.encode()).decode(), "conn": row.connection_id}
+        raw = _cipher().decrypt(row.key_enc.encode()).decode()
+        if raw.startswith(GOOGLE):
+            return {"key": raw[len(GOOGLE):], "conn": "", "provider": "google"}
+        return {"key": raw, "conn": row.connection_id}
     except InvalidToken:
         log.error("Stored Maton key for project %s cannot be decrypted (SECRETS_KEY changed?)", project_id)
         return None

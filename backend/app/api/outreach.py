@@ -1,17 +1,18 @@
 from __future__ import annotations
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import audit
 from ..db import get_db
-from ..integrations import maton
+from ..integrations import google_oauth, maton
 from ..models import Approval, EmailMessage, OutreachEmail, Vendor
 from ..services import maton_keys
 from ..services import outreach, workflow
-from .common import get_project, router, row
+from .common import get_project, public, router, row
 
 
 # =============================================================== outreach
@@ -55,6 +56,38 @@ def connect_gmail(pid: int, body: GmailIn, db: Session = Depends(get_db)):
     db.commit()
     workflow.advance_async(pid)
     return {"address": p.gmail_address, "simulated": simulated, "key_ends_with": maton_keys.last4(db, pid)}
+
+
+@router.post("/projects/{pid}/outreach/google/start")
+def google_start(pid: int, request: Request, body: GmailIn | None = None, db: Session = Depends(get_db)):
+    """The URL of Google's own approval page. Nothing is connected until the manager approves there."""
+    p = get_project(db, pid)
+    if not google_oauth.configured():
+        raise HTTPException(400, "Sign in with Google is not set up on this server yet (GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET).")
+    base = str(request.base_url)
+    return {"url": google_oauth.auth_url(pid, base, (body.address if body else "") or p.gmail_address or "")}
+
+
+@public.get("/oauth/google/callback")
+def google_callback(request: Request, code: str = "", state: str = "", error: str = "", db: Session = Depends(get_db)):
+    """Google sends the manager back here. The state proves which purchase started it (encrypted, expires in 15 minutes)."""
+    try:
+        pid = google_oauth.read_state(state)
+        if error or not code:
+            return RedirectResponse(f"/#/p/{pid}?gmail=cancelled")
+        p = get_project(db, pid)
+        token = google_oauth.exchange_code(code, str(request.base_url))
+        maton_keys.set_google(db, pid, token)
+        prof = maton.gmail_profile(maton_keys.creds(db, pid))
+        p.gmail_address = prof.get("emailAddress") or p.gmail_address
+        p.gmail_connected = True
+        audit.log(db, "manager", "gmail_connected", pid, "project", pid, address=p.gmail_address, simulated=False, via="google_oauth")
+        db.commit()
+        workflow.advance_async(pid)
+    except (google_oauth.GoogleOAuthError, maton.MatonError) as exc:
+        db.rollback()
+        return RedirectResponse(f"/#/p/{pid if 'pid' in locals() else ''}?gmail=error")
+    return RedirectResponse(f"/#/p/{pid}?gmail=ok")
 
 
 @router.get("/projects/{pid}/outreach/gmail-previous")

@@ -64,6 +64,11 @@ class Settings(BaseSettings):
     drive_folder_id: str = ""  # the single Drive folder every uploaded/received file goes into
     activity_sheet_id: str = ""  # the single spreadsheet that receives the audit/activity trail
 
+    # Sign in with Google (client's own Gmail for outreach)
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    public_base_url: str = ""  # e.g. https://your-app.vercel.app; else taken from the request
+
     # AgentMail
     agentmail_api_key: str = Field("", validation_alias=AliasChoices("AGENTMAIL_API_KEY", "AGENTMAIL_API"))
     agentmail_base_url: str = "https://api.agentmail.to/v0"

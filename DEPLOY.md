@@ -102,3 +102,14 @@ For a quick local PostgreSQL: `docker compose up -d db` in `D:\Procurement-AI`, 
 - [ ] Keep `DEV_MODE=false`; check `GET /api/security` shows no critical findings.
 - [ ] Set `RUN_MIGRATIONS=true` (Render does this from `render.yaml`). A database created before migrations existed is stamped as current on first start, not rebuilt. After changing a model run `python -m app.migrate new "describe the change"`, review the file, commit it; a test fails if a model changes without one.
 - [ ] Scanned PDFs and photos are read by a vision model (Claude or Gemini key needed); Tesseract is only a fallback and this image does not include it. Without an AI key, text PDFs still work but scans are not read.
+
+## Sign in with Google (client's own Gmail)
+
+Managers can connect the Gmail account suppliers will hear from with one click, instead of pasting a Maton key.
+
+1. Google Cloud Console: create a project, enable the **Gmail API**, configure the OAuth consent screen, and create an OAuth client of type **Web application**.
+2. Add the authorised redirect URI `https://<your-app>/api/oauth/google/callback` (and `http://localhost:8000/api/oauth/google/callback` for local use).
+3. Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and, behind a proxy or on Vercel, `PUBLIC_BASE_URL=https://<your-app>`.
+4. The purchase page then shows **Connect with Google**. The refresh token is stored encrypted for that purchase only. Scopes: `gmail.send` and `gmail.readonly` (only threads the app sent are fetched, by id).
+
+Until the consent screen is verified by Google, only test users you add can connect. Pasting a Maton key keeps working as an alternative.

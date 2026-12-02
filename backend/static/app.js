@@ -84,7 +84,8 @@ function route() {
   const m = location.hash.match(/^#\/p\/(\d+)/);
   S.pid = m ? Number(m[1]) : null;
   S.page = /^#\/suppliers/.test(location.hash) ? "suppliers" : /^#\/settings/.test(location.hash) ? "settings" : /^#\/help/.test(location.hash) ? "help" : null;
-  S.msg = null; S.tmp = {}; S.drawer = null; S.guideKey = undefined; S.chatOpen = false;
+  const gm = (location.hash.match(/[?&]gmail=(\w+)/) || [])[1];
+  S.msg = gm ? { text: gm === "ok" ? "Gmail connected. Suppliers will now be emailed from your own address." : gm === "cancelled" ? "Google sign-in was cancelled. Nothing was connected." : "Google sign-in did not complete. Please try again.", c: gm === "ok" ? "ok" : "warn" } : null; S.tmp = {}; S.drawer = null; S.guideKey = undefined; S.chatOpen = false;
   if (V.on) stopVoice();
   render(true);
 }
@@ -176,7 +177,7 @@ async function homePage() {
 }
 
 const INTEG = { llm: ["AI models", "Reads specifications and quotes, drafts emails"], maton_platform: ["Google Drive and Sheets (Maton)", "Shared files and the activity log"], agentmail: ["Manager mailbox (AgentMail)", "Approvals and progress by email"],
-  google_search: ["Google search", "Supplier discovery"], google_maps: ["Google Maps", "Supplier locations"], apollo: ["Apollo", "Company and contact data"], nuextract: ["NuExtract", "Structured requirement reading"],
+  google_oauth: ["Sign in with Google", "Lets clients send outreach from their own Gmail"], google_search: ["Google search", "Supplier discovery"], google_maps: ["Google Maps", "Supplier locations"], apollo: ["Apollo", "Company and contact data"], nuextract: ["NuExtract", "Structured requirement reading"],
   uk_find_a_tender: ["UK Find a Tender", "Public contract awards"], reevol: ["Reevol", "UK supplier database"], companies_house: ["Companies House", "Company registry checks"] };
 
 const HOW = [["Add the specification", "Drop in the technical document (PDF, Word, Excel or a photo). The requirements are read out for you."],
@@ -241,9 +242,11 @@ const todoRow = (b, p) => {
     ctl = `<div class="inline-form"><input id="owner-email" aria-label="Your email" placeholder="you@yourcompany.com" value="${esc(p.manager_email || "")}"><button data-a="sendCode">${S.tmp.codeSent || p.manager_email ? "Send a new code" : "Send code"}</button></div>
       ${S.tmp.codeSent || p.manager_email ? `<div class="inline-form"><input id="owner-code" aria-label="6-digit code" placeholder="6-digit code from the email" inputmode="numeric"><button data-a="confirmCode">Confirm</button></div>` : ""}`;
   } else if (b.code === "gmail_not_connected" || b.code === "gmail_simulated") {
-    ctl = `<div class="inline-form"><input id="gm-addr" aria-label="Gmail address" placeholder="gmail address suppliers will hear from" value="${esc(p.gmail_address || "")}"></div>
+    const form = `<div class="inline-form"><input id="gm-addr" aria-label="Gmail address" placeholder="gmail address suppliers will hear from" value="${esc(p.gmail_address || "")}"></div>
       <div class="inline-form"><input id="gm-key" type="password" autocomplete="off" aria-label="Maton API key" placeholder="Maton API key for this Gmail"><button data-a="gmailInline">Connect Gmail</button></div>
       <div class="small muted">The key is stored encrypted for this purchase only and is never shown again.</div>`;
+    ctl = S.googleOk ? `<div class="inline-form"><button data-a="googleConnect">Connect with Google</button></div><div class="small muted">You approve on Google's own page. Nothing is read except replies to emails sent from here.</div>
+      <details class="more"><summary>Use a Maton key instead</summary>${form}</details>` : form;
   } else if (b.code === "legal_act_unconfirmed") ctl = `<button class="ghost sm" data-a="tab" data-t="Contracts">Open legal step</button>`;
   else if (act.kind === "tab") ctl = `<button class="ghost sm" data-a="tab" data-t="${esc(act.target)}">${esc(act.label)}</button>`;
   return `<li class="todo ${b.severity === "blocker" ? "must" : "soft"}"><span class="box" aria-hidden="true"></span><div class="tb"><strong>${esc(TODO_TITLE[b.code] || b.title)}</strong><div class="small muted">${esc(b.detail)}</div>${ctl}</div></li>`;
@@ -257,9 +260,9 @@ const todoCard = (p) => {
 };
 const micTop = () => `<button class="mic-top ${V.on ? "on" : ""}" data-a="voice" title="${V.supported ? "Speak to the assistant" : "Voice needs Chrome or Edge"}"><span class="mi">${ICON.mic}</span><span>${V.on ? (V.speaking ? "Speaking" : V.busy ? "Thinking" : V.listening ? "Listening" : "Voice on") : "Voice"}</span></button>`;
 async function projectPage() {
-  const [p, g, vs, resp, aud, chatMsgs, emails] = await Promise.all([api(`/projects/${S.pid}`), api(`/projects/${S.pid}/guide`), api(`/projects/${S.pid}/vendors`),
-    api(`/projects/${S.pid}/responses`), api(`/projects/${S.pid}/audit?limit=40`), api(`/projects/${S.pid}/chat`), api(`/projects/${S.pid}/emails`)]);
-  S.p = p; S.guide = g;
+  const [p, g, vs, resp, aud, chatMsgs, emails, hl] = await Promise.all([api(`/projects/${S.pid}`), api(`/projects/${S.pid}/guide`), api(`/projects/${S.pid}/vendors`),
+    api(`/projects/${S.pid}/responses`), api(`/projects/${S.pid}/audit?limit=40`), api(`/projects/${S.pid}/chat`), api(`/projects/${S.pid}/emails`), api("/health")]);
+  S.p = p; S.guide = g; S.googleOk = !!(hl.integrations && hl.integrations.google_oauth);
   const cur = Math.max(0, STEPS.findIndex((s) => s.stage === p.stage));
   const closed = p.stage === "closed";
   const pend = p.pending_approvals;
@@ -693,6 +696,7 @@ const ACT = {
   chase: async (el) => { const r = await api(`/projects/${el.dataset.id}/chase`, "POST"); flash(r.drafted ? `Drafted ${r.drafted} chaser(s). Open the purchase to review and approve them.` : "Nothing to chase right now.", r.drafted ? "ok" : "info"); },
   priority: async (el) => { await api(`/projects/${pid()}/priorities`, "PUT", { preset: el.dataset.k }); flash("Suppliers re-ranked.", "ok"); },
   rescore: async () => { await api(`/projects/${pid()}/vendors/rescore`, "POST"); render(true); },
+  googleConnect: guard(async () => { const r = await api(`/projects/${pid()}/outreach/google/start`, "POST", { address: val("gm-addr") }); location.href = r.url; }),
   gmailInline: guard(async () => { const r = await api(`/projects/${pid()}/outreach/connect-gmail`, "POST", { address: val("gm-addr"), api_key: val("gm-key") }); flash(r.simulated ? "Saved, but without a Maton key emails are only recorded, never delivered." : "Gmail connected: " + r.address, r.simulated ? "warn" : "ok"); render(true); }),
   gmail: async () => { const r = await api(`/projects/${pid()}/outreach/connect-gmail`, "POST", { address: val("gmail"), api_key: val("gmail-key") }); flash(r.simulated ? "Connected in SIMULATED mode (no client Maton key saved, nothing will really be sent)." : "Connected: " + r.address, "ok"); render(true); },
   reuseGmail: guard(async (el) => { if (!confirm(`Use ${el.dataset.addr} (and its saved Maton key) for this purchase too?`)) return; await api(`/projects/${pid()}/outreach/gmail-reuse`, "POST", { from_project_id: +el.dataset.from, confirm: true }); flash("Gmail connected from your earlier purchase.", "ok"); render(true); }),
