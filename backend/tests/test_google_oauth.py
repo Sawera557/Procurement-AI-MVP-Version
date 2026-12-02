@@ -86,3 +86,25 @@ def test_reusing_a_google_connection_keeps_it_a_google_connection(client):
     with session_scope() as db:
         c = maton_keys.creds(db, b)
     assert c["provider"] == "google" and c["key"] == "1//refresh-token-value"
+
+
+def test_transient_google_token_failure_is_retried(monkeypatch):
+    calls = []
+
+    def fake_post(url, data=None, timeout=None):
+        calls.append(1)
+        return _R({"error": "internal_failure"}, 500) if len(calls) < 3 else _R({"access_token": "tok", "expires_in": 3000})
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    monkeypatch.setattr(google_oauth.time, "sleep", lambda s: None)
+    assert google_oauth._token({"x": 1})["access_token"] == "tok" and len(calls) == 3
+
+
+def test_real_google_refusal_is_not_retried(monkeypatch):
+    calls = []
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: (calls.append(1), _R({"error": "invalid_grant"}, 400))[1])
+    monkeypatch.setattr(google_oauth.time, "sleep", lambda s: None)
+    import pytest
+    with pytest.raises(google_oauth.GoogleOAuthError):
+        google_oauth._token({"x": 1})
+    assert len(calls) == 1

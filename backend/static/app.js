@@ -142,7 +142,10 @@ async function render(force) {
       : `<div class="login"><div class="card"><h1>Something went wrong</h1><p class="muted">${esc(e.message)}</p><div class="row"><button data-a="retry">Try again</button><a href="#/">Back to all purchases</a></div></div></div>`;
   } finally { rendering = false; }
 }
-setInterval(() => render(false), 5000);
+// Background refresh: slower and only while the tab is visible. Every refresh is several API calls, and each open tab used to
+// do that every 5 seconds even when nobody was looking, which is what exhausted the database connections.
+setInterval(() => { if (!document.hidden) render(false); }, 8000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) render(false); });
 
 const todayCard = (rows) => {
   const hot = rows.filter((r) => r.urgency <= 3).slice(0, 6);

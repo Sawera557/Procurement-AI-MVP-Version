@@ -56,10 +56,22 @@ def auth_url(project_id: int, base: str, login_hint: str = "") -> str:
 
 
 def _token(data: dict) -> dict:
-    r = httpx.post(TOKEN_URL, data=data, timeout=30)
-    if r.status_code >= 400:
-        raise GoogleOAuthError(f"Google refused the request: {r.text[:200]}")
-    return r.json()
+    """POST to Google's token endpoint. Transient failures (5xx, 429, "internal_failure") are retried; a real refusal is not."""
+    last = ""
+    for attempt in range(4):
+        try:
+            r = httpx.post(TOKEN_URL, data=data, timeout=30)
+        except httpx.TransportError as exc:
+            last = str(exc)[:200]
+        else:
+            if r.status_code < 400:
+                return r.json()
+            last = r.text[:200]
+            if not (r.status_code >= 500 or r.status_code == 429 or "internal_failure" in r.text):
+                break
+        if attempt < 3:
+            time.sleep(1.5 * (attempt + 1))
+    raise GoogleOAuthError(f"Google refused the request: {last}")
 
 
 def exchange_code(code: str, base: str) -> str:
