@@ -1,16 +1,18 @@
 # GMT Procurement AI
 
+## Watch the full walkthrough (4.5 min, with voiceover)
+
+<video src="https://github.com/Sawera557/Procurement-AI-MVP-Version/raw/main/docs/demo/procurement-ai-how-to-use.mp4" poster="docs/demo/poster.jpg" controls muted width="100%"></video>
+
+[![Watch the full-screen how-to video](docs/demo/poster.jpg)](https://github.com/Sawera557/Procurement-AI-MVP-Version/raw/main/docs/demo/procurement-ai-how-to-use.mp4)
+
+The video follows one purchase from specification to a legal-approved contract (sign in, drop in the spec, questions, one-click Gmail, budget and legal, review and approve the cold email, the supplier's quote read from the reply, comparison, choosing a supplier, the AI contract check, legal's approval), then tours every part of the product: Purchases, Suppliers, Settings, Help, and inside a purchase the summary, documents, requirements, suppliers, replies, comparison and audit trail. Test data only; supplier emails were redirected to a test inbox.
+
+---
+
 An AI procurement employee for GMT Energy. It reads a technical specification, finds and ranks suppliers, emails them for
 quotations (only with the manager's approval), reads and compares the replies, drafts negotiation, and hands a
 recommendation back to the manager and contract analysis to legal. **The AI recommends and drafts. People decide and approve.**
-
-## How to use it (full-screen video with voiceover)
-
-A 4.5 minute full-screen walkthrough with narration. It follows one purchase from specification to legal-approved contract: sign in, drop in the specification, answer the questions, one-click Gmail, budget and legal, review and approve the cold email, read the supplier's quote, compare, choose, check the contract, legal's approval. It then tours every part of the finished product: Purchases, Suppliers, Settings, Help, and inside a purchase the summary, documents, requirements, suppliers, replies, comparison and audit trail. Test data only; supplier emails were redirected to a test inbox.
-
-<video src="docs/demo/procurement-ai-how-to-use.mp4" poster="docs/demo/poster.jpg" controls width="100%"></video>
-
-[![Watch the how-to video](docs/demo/poster.jpg)](docs/demo/procurement-ai-how-to-use.mp4)
 
 - Run it: [DEPLOY.md](DEPLOY.md) (local run, Docker, Render and a pre-launch checklist)
 - API docs once running: http://localhost:8000/docs
