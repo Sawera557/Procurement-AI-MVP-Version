@@ -44,13 +44,13 @@ def guide(db: Session, p: Project) -> dict:
         title, say, tip = "Is an NDA needed?", "Do suppliers need to sign an NDA before they see your documents?", "An NDA protects your documents."
         opts = [{"label": "Yes", "say": "nda yes"}, {"label": "No", "say": "nda no"}]
     elif key == "share":
-        title, say, tip = "What may suppliers know?", "May I tell suppliers the requirements and timeline?", "Your budget and other quotes always stay private."
+        title, say, tip = "What may suppliers know?", "May the system tell suppliers the requirements and timeline?", "Your budget and other quotes always stay private."
         opts = [{"label": "Yes", "say": "yes"}, {"label": "No", "say": "no"}]
     elif key == "confirm_reqs":
-        title, say, tip = "Confirm requirements", "Shall I lock in the requirements I found?", "Required certificates and hard limits become non-negotiable."
+        title, say, tip = "Confirm requirements", "Lock in the requirements that were found?", "Required certificates and hard limits become must-haves."
         opts = [{"label": "Confirm", "say": "confirm"}]
     elif key == "vendor_source":
-        title, say, tip = "Where do suppliers come from?", "Do you have a supplier list, or should I find suppliers?", "You can also drop a CSV or Excel file."
+        title, say, tip = "Where do suppliers come from?", "Do you have a supplier list, or should suppliers be found for you?", "You can also drop a CSV or Excel file."
         opts = [{"label": "Find suppliers", "say": "discover vendors"}, {"label": "I have a list", "say": "upload list"}]
     elif key == "send_emails":
         n = len((pend["outreach_batch"].payload or {}).get("email_ids", []))
@@ -61,25 +61,25 @@ def guide(db: Session, p: Project) -> dict:
         title, say, tip = "Choose your supplier", "My top picks: " + ", ".join(v.name for v in top) + ". Which one?", "This is advice only. You decide."
         opts = [{"label": v.name, "say": f"choose {v.name}"} for v in top]
     elif key == "send_legal":
-        title, say, tip = "Send to legal?", "Shall I send the contract review to legal?", "Legal makes the final call."
+        title, say, tip = "Send to legal?", "Send the contract review to legal?", "Legal makes the final call."
         opts = [{"label": "Send to legal", "say": "send to legal"}]
     elif p.stage == "requirements":
         docs = db.scalar(select(Document.id).where(Document.project_id == p.id, Document.kind == "technical").limit(1))
         title = "Start with your documents" if not docs else "Reading your documents"
-        say = "Add your technical specification to begin." if not docs else "I am reading your specification and listing every requirement."
-        tip = "PDF, Excel, Word or a photo works." if not docs else "This takes about 2 minutes for a long document. You can leave this page; I will have it ready when you come back."
+        say = "Add your technical specification to begin." if not docs else "Your specification is being read and every requirement listed."
+        tip = "PDF, Excel, Word or a photo works." if not docs else "This takes about 2 minutes for a long document. You can leave this page; it will be ready when you come back."
         working = bool(docs)
     elif p.stage in ("vendor_discovery", "evaluation"):
         title, say = "Finding suppliers", "Finding and ranking suppliers."
     elif p.stage == "outreach":
         title, say = "Preparing emails", "Preparing the supplier emails."
     elif p.stage == "monitoring":
-        title, say, tip = "Waiting for quotes", "Emails are out. I will tell you when quotes arrive.", "Say compare to see them early."
+        title, say, tip = "Waiting for quotes", "Emails are out. You will be told when quotes arrive.", "Say compare to see them early."
         opts = [{"label": "Compare now", "say": "compare"}]
     elif p.stage == "selection":
         title, say = "Preparing comparison", "Building your comparison."
     elif p.stage == "contract":
-        title, say, tip = "Add the contract", "Add the supplier's contract and I will check it.", "I compare it with their quote."
+        title, say, tip = "Add the contract", "Add the supplier's contract and it will be checked.", "It is compared with their quote."
     elif p.stage == "closed":
         title, say = "All done", "This purchase is complete."
     else:

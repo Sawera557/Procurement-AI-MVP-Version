@@ -42,8 +42,8 @@ def project_blockers(db: Session, p: Project) -> list[dict]:
     from . import manager_identity
     if not manager_identity.is_verified(db, p.manager_email):
         out.append(_b("manager_email_unverified", "Confirm your email",
-                      ("Tell me your email address and I will send you a confirmation code through AgentMail. " if not p.manager_email else
-                       f"I sent a code to {p.manager_email}. Reply to that email with the code, or enter it here. ") +
+                      ("Enter your email address and a confirmation code is sent to it. " if not p.manager_email else
+                       f"A code was sent to {p.manager_email}. Reply to that email with the code, or enter it here. ") +
                       "Approvals and progress are only ever emailed to a confirmed address.",
                       _action("Confirm email", "api", f"/projects/{p.id}/manager-email", needs_input="email"), blocks="outreach"))
 
@@ -53,7 +53,7 @@ def project_blockers(db: Session, p: Project) -> list[dict]:
                       _action("Upload documents", "tab", "Documents"), blocks="requirements"))
     if not p.requirements_confirmed and docs:
         out.append(_b("requirements_unconfirmed", "Confirm the requirements",
-                      "Pick which requirements are non-negotiable, answer the NDA question and choose what may be shared with suppliers.",
+                      "Pick which requirements are must-haves, answer the NDA question and choose what may be shared with suppliers.",
                       _action("Review requirements", "tab", "Requirements"), blocks="vendor discovery"))
     unclear = [r for r in reqs if r.issues]
     if unclear:
@@ -63,7 +63,7 @@ def project_blockers(db: Session, p: Project) -> list[dict]:
 
     if p.requirements_confirmed and p.stage in ("vendor_discovery",) and not vendors and p.vendor_source:
         out.append(_b("no_vendors", "No suppliers yet",
-                      "Upload your supplier list, add suppliers by hand, or let the AI discover them.",
+                      "Upload your supplier list, add suppliers by hand, or let the system find them.",
                       _action("Add suppliers", "tab", "Vendors"), blocks="evaluation"))
     review = [v for v in vendors if (v.qualification or {}).get("status") == "needs_review" and v.status != "rejected"]
     if review:
@@ -78,7 +78,7 @@ def project_blockers(db: Session, p: Project) -> list[dict]:
                    "you can still record the address you will send from." if not maton_keys.has_key(db, p.id) else
                    "Supplier emails are sent from your Gmail, one approved message at a time.")
             out.append(_b("gmail_not_connected", "Connect Gmail",
-                          "Outreach cannot start until Gmail is connected. " + why,
+                          "Suppliers cannot be contacted until Gmail is connected. " + why,
                           _action("Connect Gmail", "api", f"/projects/{p.id}/outreach/connect-gmail", needs_input="address")))
         elif not maton_keys.has_key(db, p.id):
             out.append(_b("gmail_simulated", "Gmail is in simulation mode",
@@ -92,7 +92,7 @@ def project_blockers(db: Session, p: Project) -> list[dict]:
                           _action("Confirm budget", "tab", "Requirements", api=f"/projects/{p.id}/settings", field="budget_confirmed")))
         if not p.competing_quotes_configured:
             out.append(_b("competing_quotes_unconfigured", "Decide how competing quotes are handled",
-                          "Say whether the AI may use one supplier's quote as leverage with another. Prices and names are never disclosed either way; "
+                          "Say whether one supplier's quote may be used as leverage with another. Prices and names are never disclosed either way; "
                           "this setting controls whether negotiation emails may mention that other quotes exist.",
                           _action("Set competing-quote policy", "tab", "Outreach", api=f"/projects/{p.id}/settings", field="competing_quotes_configured")))
         if p.nda_required is None:
@@ -107,7 +107,7 @@ def project_blockers(db: Session, p: Project) -> list[dict]:
             gate = s.require_legal_act_confirmation
             out.append(_b("legal_act_unconfirmed", "Procurement Act 2023 status unconfirmed",
                           "GMT legal has not said whether the Procurement Act 2023 applies to this purchase. "
-                          + ("Outreach is blocked until they do." if gate else "This is not enforced because the gate is switched off, which is not recommended."),
+                          + ("Suppliers cannot be contacted until they do." if gate else "This is not enforced because the gate is switched off, which is not recommended."),
                           _action("Ask legal to confirm", "external", "Legal records the decision with PUT /api/projects/{id}/legal-act and the legal token"),
                           severity="blocker" if gate else "warning"))
         no_email = [v for v in vendors if v.status == "shortlisted" and not (v.email or any(c.get("email") for c in v.contacts or []))]
@@ -136,10 +136,10 @@ def _sent_any(db: Session, p: Project) -> bool:
 
 def _approval_help(a: Approval) -> str:
     return {
-        "requirements_confirmation": "Confirm the non-negotiable requirements, the NDA answer and what may be shared.",
-        "vendor_source": "Choose whether to upload a supplier list or let the AI find suppliers.",
+        "requirements_confirmation": "Confirm the must-have requirements, the NDA answer and what may be shared.",
+        "vendor_source": "Choose whether to upload a supplier list or let the system find suppliers.",
         "outreach_batch": "Review the drafted supplier emails and approve (or edit) them. Nothing is sent before you do.",
-        "vendor_selection": "Choose your preferred supplier. The AI only recommends.",
+        "vendor_selection": "Choose your preferred supplier. The system only recommends.",
         "contract_send": "Approve sending the analysed contract to GMT legal.",
         "negotiation": "Review the proposed negotiation message before it is sent.",
         "escalation": "A supplier reply needs your judgement.",

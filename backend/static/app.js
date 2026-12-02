@@ -69,10 +69,10 @@ const chk = (id) => !!($("#" + id) && $("#" + id).checked);
 const TAB = {};
 const STEPS = [
   { stage: "requirements", label: "Understand what you need", sub: "Read your documents", tabs: ["Documents", "Requirements"] },
-  { stage: "vendor_discovery", label: "Find suppliers", sub: "Your list or my search", tabs: ["Vendors"] },
+  { stage: "vendor_discovery", label: "Find suppliers", sub: "Your list or a search", tabs: ["Vendors"] },
   { stage: "evaluation", label: "Rank suppliers", sub: "Cost, delivery, reputation", tabs: ["Vendors"] },
   { stage: "outreach", label: "Contact suppliers", sub: "You approve every email", tabs: ["Review", "Outreach"] },
-  { stage: "monitoring", label: "Collect quotes", sub: "I watch the replies", tabs: ["Responses", "Vendors"] },
+  { stage: "monitoring", label: "Collect quotes", sub: "Replies are watched for you", tabs: ["Responses", "Vendors"] },
   { stage: "selection", label: "You choose", sub: "Side-by-side comparison", tabs: ["Compare"] },
   { stage: "contract", label: "Contract & legal", sub: "Checked, then legal decides", tabs: ["Contracts", "Compare"] },
   { stage: "closed", label: "Done", sub: "Everything on record", tabs: ["Audit"] },
@@ -83,7 +83,7 @@ const DRAWER_TABS = Object.keys(TABLABEL);
 function route() {
   const m = location.hash.match(/^#\/p\/(\d+)/);
   S.pid = m ? Number(m[1]) : null;
-  S.page = /^#\/suppliers/.test(location.hash) ? "suppliers" : /^#\/settings/.test(location.hash) ? "settings" : null;
+  S.page = /^#\/suppliers/.test(location.hash) ? "suppliers" : /^#\/settings/.test(location.hash) ? "settings" : /^#\/help/.test(location.hash) ? "help" : null;
   S.msg = null; S.tmp = {}; S.drawer = null; S.guideKey = undefined; S.chatOpen = false;
   if (V.on) stopVoice();
   render(true);
@@ -98,7 +98,7 @@ async function render(force) {
   if (rendering) return;
   rendering = true;
   try {
-    const html = S.pid ? await projectPage() : S.page === "suppliers" ? await suppliersPage() : S.page === "settings" ? await settingsPage() : await homePage();
+    const html = S.pid ? await projectPage() : S.page === "suppliers" ? await suppliersPage() : S.page === "settings" ? await settingsPage() : S.page === "help" ? helpPage() : await homePage();
     if (!force && html === S.lastHtml) return;  // nothing changed: leave the page alone (no flicker, no replayed animations)
     const sc = window.scrollY, ds = ($(".drawer-body") || {}).scrollTop || 0;
     const animKey = `${S.pid}|${S.drawer}|${S.popKey}`;
@@ -133,7 +133,7 @@ const rowMenu = (p) => `<details class="menu"><summary aria-label="Actions for $
   ${p.stage === "closed" ? "" : `<button data-a="completeProject" data-id="${p.id}">Mark as complete</button>`}<hr>
   <button class="dangerous" data-a="deleteProject" data-id="${p.id}" data-name="${esc(p.name)}">Delete…</button></div></details>`;
 const appBar = (active) => `<header class="appbar"><div class="appbar-in"><a class="brand" href="#/" aria-label="GMT Procurement home">${brandMark("")}</a>
-  <nav class="nav" aria-label="Main"><a href="#/" class="${active === "purchases" ? "on" : ""}">Purchases</a><a href="#/suppliers" class="${active === "suppliers" ? "on" : ""}">Suppliers</a><a href="#/settings" class="${active === "settings" ? "on" : ""}">Settings</a></nav>
+  <nav class="nav" aria-label="Main"><a href="#/" class="${active === "purchases" ? "on" : ""}">Purchases</a><a href="#/suppliers" class="${active === "suppliers" ? "on" : ""}">Suppliers</a><a href="#/settings" class="${active === "settings" ? "on" : ""}">Settings</a><a href="#/help" class="${active === "help" ? "on" : ""}">Help</a></nav>
   <span class="right"></span>${S.pid ? `<button class="ghost sm" data-a="toggleChat" aria-expanded="${S.chatOpen}">${ICON.chat} Assistant</button>` : ""}${micTop()}</div></header>`;
 const pageHead = (title, sub, actions) => `<div class="phead"><div><h1>${title}</h1>${sub ? `<p class="sub">${sub}</p>` : ""}</div><div class="pactions">${actions || ""}</div></div>`;
 const stepNo = (st) => Math.max(0, STEPS.findIndex((s) => s.stage === st)) + 1;
@@ -168,6 +168,7 @@ async function homePage() {
   ${S.msg ? banner(esc(S.msg.text), S.msg.c) : ""}
   ${projects.length ? `<div class="stats"><div class="stat"><div class="k">Open purchases</div><div class="v">${open}</div></div><div class="stat"><div class="k">Awaiting your approval</div><div class="v ${need ? "warn" : ""}">${need}</div></div>
     <div class="stat"><div class="k">Quotes received</div><div class="v">${quotes}</div></div><div class="stat"><div class="k">Due within 7 days or overdue</div><div class="v ${due ? "bad" : ""}">${due}</div></div></div>` : ""}
+  ${!projects.length ? howStrip() : ""}
   ${!projects.length || S.tmp.newOpen ? startCard() : ""}
   ${todayCard(pipe)}
   ${projects.length ? `<section><div class="sec-h"><h2>All purchases</h2><span class="small muted">${projects.length} in total</span></div>${purchasesTable(projects)}</section>` : ""}
@@ -177,6 +178,28 @@ async function homePage() {
 const INTEG = { llm: ["AI models", "Reads specifications and quotes, drafts emails"], maton_platform: ["Google Drive and Sheets (Maton)", "Shared files and the activity log"], agentmail: ["Manager mailbox (AgentMail)", "Approvals and progress by email"],
   google_search: ["Google search", "Supplier discovery"], google_maps: ["Google Maps", "Supplier locations"], apollo: ["Apollo", "Company and contact data"], nuextract: ["NuExtract", "Structured requirement reading"],
   uk_find_a_tender: ["UK Find a Tender", "Public contract awards"], reevol: ["Reevol", "UK supplier database"], companies_house: ["Companies House", "Company registry checks"] };
+
+const HOW = [["Add the specification", "Drop in the technical document (PDF, Word, Excel or a photo). The requirements are read out for you."],
+  ["Confirm the must-haves", "Tick what a supplier absolutely has to meet, such as certificates and hard limits. Everything else is negotiable."],
+  ["Choose suppliers", "Upload your own list or let the system find them. Each is checked and scored."],
+  ["Approve the emails", "Requests for quotation are drafted for you. Nothing is sent until you approve it."],
+  ["Compare and decide", "Quotes are read and set side by side against your must-haves. You pick; a decision pack is ready to print."]];
+const howStrip = () => `<section class="card how"><div class="card-h"><h2>How it works</h2><a class="small" href="#/help">Full guide and glossary</a></div><ol class="howlist">${HOW.map(([t, d], i) => `<li><span class="n">${i + 1}</span><div><strong>${t}</strong><div class="small muted">${d}</div></div></li>`).join("")}</ol></section>`;
+const GLOSS = [["Must-have", "A requirement a supplier has to meet, for example a certificate or a hard limit. A supplier that misses one is marked as not meeting it."],
+  ["Supplier checks", "Public information about a supplier (company status, track record, sanctions). Suppliers that cannot be verified are flagged for you."],
+  ["Questionnaire", "Questions sent with the request for quotation. The answers decide whether a supplier meets each must-have."],
+  ["Request for quotation (RFQ)", "The email asking a supplier for a price, delivery time and terms. You approve each one before it goes."],
+  ["Approval", "A decision only you can make. The system drafts and recommends; it never sends or decides on its own."],
+  ["Cost over time", "Price plus running and maintenance costs over the life of the item, not just the purchase price."],
+  ["Package and lot", "A large purchase can be split into lots bought from different suppliers. A package groups the lots."],
+  ["Competing quotes", "Whether the system may tell one supplier that other quotes exist. Prices and names are never shared either way."],
+  ["Decision pack", "A printable summary of the recommendation, the comparison and what led to it. Ready to attach to an approval."]];
+function helpPage() {
+  return `${appBar("help")}<main class="page">${pageHead("Help", "How this workspace works, in plain terms.", "")}
+  <div class="cols"><div class="main">${howStrip()}
+    <section class="card"><div class="card-h"><h2>You stay in control</h2></div><ul class="plain"><li>Nothing is emailed to a supplier until you approve it.</li><li>Your budget and other suppliers' quotes are never shown to a supplier.</li><li>Every action is recorded, with who did it.</li><li>The assistant button (top right of a purchase) answers questions and takes instructions, by typing or by voice.</li></ul></section></div>
+  <aside class="summary"><section class="card"><div class="card-h"><h2>Terms</h2></div><dl class="gloss">${GLOSS.map(([t, d]) => `<dt>${t}</dt><dd>${d}</dd>`).join("")}</dl></section></aside></div></main>`;
+}
 
 async function suppliersPage() {
   const approved = await api("/approved-suppliers");
@@ -208,6 +231,27 @@ const projActions = (p) => `<details class="menu"><summary>Actions <span aria-hi
   <button data-a="setPackage" data-id="${p.id}" data-pkg="${esc(p.package || "")}">Change package</button>
   ${p.stage === "closed" ? "" : `<button data-a="completeProject" data-id="${p.id}">Mark as complete</button>`}<hr>
   <button class="dangerous" data-a="deleteProject" data-id="${p.id}" data-name="${esc(p.name)}">Delete…</button></div></details>`;
+const TODO_SKIP = ["no_documents", "requirements_unconfirmed", "no_vendors"];
+const TODO_TITLE = { manager_email_unverified: "Confirm your email", gmail_not_connected: "Connect the Gmail account suppliers will hear from", budget_unconfirmed: "Confirm the budget", competing_quotes_unconfigured: "Decide how competing quotes are used",
+  nda_unanswered: "Say whether an NDA is needed", nda_unsigned: "Record the signed NDA", legal_act_unconfirmed: "Legal to confirm the Procurement Act 2023 position" };
+const todoRow = (b, p) => {
+  const act = b.action || {};
+  let ctl = "";
+  if (b.code === "manager_email_unverified") {
+    ctl = `<div class="inline-form"><input id="owner-email" aria-label="Your email" placeholder="you@yourcompany.com" value="${esc(p.manager_email || "")}"><button data-a="sendCode">${S.tmp.codeSent || p.manager_email ? "Send a new code" : "Send code"}</button></div>
+      ${S.tmp.codeSent || p.manager_email ? `<div class="inline-form"><input id="owner-code" aria-label="6-digit code" placeholder="6-digit code from the email" inputmode="numeric"><button data-a="confirmCode">Confirm</button></div>` : ""}`;
+  } else if (b.code === "gmail_not_connected") ctl = `<button class="ghost sm" data-a="tab" data-t="Outreach">Connect Gmail</button>`;
+  else if (b.code === "legal_act_unconfirmed") ctl = `<button class="ghost sm" data-a="tab" data-t="Contracts">Open legal step</button>`;
+  else if (act.kind === "tab") ctl = `<button class="ghost sm" data-a="tab" data-t="${esc(act.target)}">${esc(act.label)}</button>`;
+  return `<li class="todo ${b.severity === "blocker" ? "must" : "soft"}"><span class="box" aria-hidden="true"></span><div class="tb"><strong>${esc(TODO_TITLE[b.code] || b.title)}</strong><div class="small muted">${esc(b.detail)}</div>${ctl}</div></li>`;
+};
+const todoCard = (p) => {
+  const all = (p.blockers || []).filter((b) => !b.code.startsWith("approval_") && !TODO_SKIP.includes(b.code));
+  const must = all.filter((b) => b.severity === "blocker"), soft = all.filter((b) => b.severity !== "blocker");
+  if (!must.length && !soft.length) return "";
+  return `<section class="card todos">${must.length ? `<div class="card-h"><h2>Before suppliers can be contacted</h2><span class="small muted">${must.length} to do</span></div><ul class="todolist">${must.map((b) => todoRow(b, p)).join("")}</ul>` : ""}
+    ${soft.length ? `<div class="card-h ${must.length ? "gap" : ""}"><h2>Worth a look</h2></div><ul class="todolist">${soft.map((b) => todoRow(b, p)).join("")}</ul>` : ""}</section>`;
+};
 const micTop = () => `<button class="mic-top ${V.on ? "on" : ""}" data-a="voice" title="${V.supported ? "Speak to the assistant" : "Voice needs Chrome or Edge"}"><span class="mi">${ICON.mic}</span><span>${V.on ? (V.speaking ? "Speaking" : V.busy ? "Thinking" : V.listening ? "Listening" : "Voice on") : "Voice"}</span></button>`;
 async function projectPage() {
   const [p, g, vs, resp, aud, chatMsgs, emails] = await Promise.all([api(`/projects/${S.pid}`), api(`/projects/${S.pid}/guide`), api(`/projects/${S.pid}/vendors`),
@@ -221,16 +265,16 @@ async function projectPage() {
   const tabsFor = (STEPS.find((s) => s.tabs.includes(S.drawer)) || {}).tabs || DRAWER_TABS;
   const activity = aud.filter((a) => !["chat_message", "settings_updated"].includes(a.action)).slice(0, 5);
   const dz = g.stage === "requirements" && !g.key && !g.working ? ["docs", "Drop your spec here"] : g.key === "vendor_source" ? ["vendors", "Drop a supplier list"] : p.stage === "contract" && !g.key ? ["contract", "Drop the contract here"] : null;
-  const extra = { requirements_confirmation: ["Requirements", "Review the requirements"], outreach_batch: ["Review", "Look at the emails first"], vendor_selection: ["Compare", "Open the comparison"], contract_send: ["Contracts", "See what I found"] };
+  const extra = { requirements_confirmation: ["Requirements", "Review the requirements"], outreach_batch: ["Review", "Look at the emails first"], vendor_selection: ["Compare", "Open the comparison"], contract_send: ["Contracts", "See the contract check"] };
   const act = pend.find((a) => extra[a.type]);
   const other = pend.filter((a) => !["requirements_confirmation", "vendor_source", "outreach_batch", "vendor_selection", "contract_send", "legal_review"].includes(a.type));
 
-  const popup = (S.popKey === g.key + g.stage + pend.length) || (!g.options.length && !g.tip && !act) ? "" : `<div class="pop"><div class="pop-tip">${esc(g.tip || "")}</div><div class="pop-btns">
-      ${g.options.map((o) => `<button class="chipbtn" data-a="say" data-say="${esc(o.say)}">${esc(o.label)}</button>`).join("")}
-      ${act ? `<button class="chipbtn ghost2" data-a="tab" data-t="${extra[act.type][0]}">${extra[act.type][1]}</button>` : ""}</div>
-      <button class="pop-x" data-a="popClose" aria-label="Dismiss">✕</button></div>`;
-  const WORK = [["Documents", "Specification and supporting files", ""], ["Requirements", "What GMT asked for, and what is non-negotiable", ""], ["Vendors", "Suppliers, scores and due diligence", vs.length], ["Review", "Approvals waiting for you", pend.length || ""],
-    ["Outreach", "Emails to suppliers", emails.length || ""], ["Responses", "Quotes and replies received", resp.length || ""], ["Compare", "Side by side, priorities and the decision pack", ""], ["Contracts", "Contract analysis and legal sign-off", ""], ["Audit", "Everything that happened, and who did it", ""]];
+  const first = act ? "act" : "opt";
+  const cta = [act ? `<button data-a="tab" data-t="${extra[act.type][0]}">${extra[act.type][1]}</button>` : "",
+    ...g.options.map((o, i) => `<button class="${first === "opt" && i === 0 ? "" : "ghost"}" data-a="say" data-say="${esc(o.say)}">${esc(o.label)}</button>`)].join("");
+  const WORK = [["Documents", "Specification and supporting files", ""], ["Requirements", "What you asked for, and the must-haves", ""], ["Vendors", "Suppliers, scores and supplier checks", vs.length], ["Responses", "Quotes and replies received", resp.length || ""], ["Compare", "Side by side, with the decision pack", ""],
+    ["Review", "Approvals waiting for you", pend.length || ""], ["Outreach", "Emails to suppliers", emails.length || ""], ["Contracts", "Contract check and legal sign-off", ""], ["Audit", "Everything that happened, and who did it", ""]];
+  const wlink = ([t, d, n]) => `<button class="qlink" data-a="tab" data-t="${t}"><span><strong>${TABLABEL[t]}</strong><span class="d">${d}</span></span>${n !== "" ? `<span class="n badge gray">${n}</span>` : ""}</button>`;
   return `${appBar("purchases")}
   <main class="page">
     <nav class="crumbs" aria-label="Breadcrumb"><a href="#/">Purchases</a>${p.package ? `<span aria-hidden="true">›</span><span>${esc(p.package)}</span>` : ""}<span aria-hidden="true">›</span><span aria-current="page">${esc(p.name)}</span></nav>
@@ -245,17 +289,20 @@ async function projectPage() {
         <div class="eyebrow">${pend.length ? "Needs your decision" : closed ? "Complete" : "Current step"} · Step ${cur + 1} of ${STEPS.length}</div>
         <h2 class="hq">${esc(g.title || p.status)}</h2>
         <p class="say">${esc(g.say)}</p>
-        ${dz ? dropzone(dz[0], dz[1]) : ""}
+        ${cta ? `<div class="cta">${cta}</div>` : ""}
+        ${g.tip ? `<p class="tip">${esc(g.tip)}</p>` : ""}
+        ${dz ? `<div class="or">${cta ? "or " : ""}${dropzone(dz[0], dz[1])}</div>` : ""}
         ${p.final_status ? banner(esc(p.final_status), "ok") : ""}
-        ${popup}
       </section>
+      ${todoCard(p)}
       ${other.map((a) => approvalCard(a, p)).join("")}
-      <section class="card"><div class="card-h"><h2>Workspace</h2><span class="small muted">Open any part of this purchase</span></div>
-        <div class="qlinks">${WORK.map(([t, d, n]) => `<button class="qlink" data-a="tab" data-t="${t}"><span><strong>${TABLABEL[t]}</strong><span class="d">${d}</span></span>${n !== "" ? `<span class="n badge gray">${n}</span>` : ""}</button>`).join("")}</div></section>
+      <section class="card"><div class="card-h"><h2>Look around</h2><span class="small muted">Open any part of this purchase</span></div>
+        <div class="qlinks">${WORK.slice(0, 5).map(wlink).join("")}</div>
+        <details class="more"><summary>More sections</summary><div class="qlinks">${WORK.slice(5).map(wlink).join("")}</div></details></section>
     </div>
     <aside class="summary">
       <section class="card"><div class="card-h"><h2>Summary</h2></div>
-        <dl class="kv"><dt>Status</dt><dd>${esc(p.status)}</dd><dt>Stage</dt><dd>${esc(stageLabel(p.stage))}</dd><dt>Package</dt><dd>${p.package ? esc(p.package) : '<span class="muted">None</span>'}</dd>
+        <dl class="kv"><dt>Status</dt><dd>${esc(String(p.status).split(": cannot start")[0])}</dd><dt>Stage</dt><dd>${esc(stageLabel(p.stage))}</dd><dt>Package</dt><dd>${p.package ? esc(p.package) : '<span class="muted">None</span>'}</dd>
         <dt>Quotes due</dt><dd>${p.rfq_deadline ? esc(fmtDate(p.rfq_deadline)) : '<span class="muted">Not set</span>'}</dd><dt>Suppliers</dt><dd>${vs.length}</dd><dt>Emails sent</dt><dd>${sent}</dd><dt>Quotes received</dt><dd>${resp.length}</dd></dl></section>
       <section class="card"><div class="card-h"><h2>Recent activity</h2><button class="linkbtn" data-a="tab" data-t="Audit">All</button></div>
         ${activity.length ? `<ul class="feed">${activity.map((a) => `<li><span>${esc(a.action.replaceAll("_", " "))}</span><span class="muted nowrap">${esc(new Date(a.created_at).toLocaleDateString(undefined, { day: "numeric", month: "short" }))}</span></li>`).join("")}</ul>` : '<p class="small muted" style="margin:0">Nothing has happened yet.</p>'}</section>
@@ -264,7 +311,7 @@ async function projectPage() {
 
   <aside class="assist ${S.chatOpen ? "open" : ""}" aria-label="Assistant" ${S.chatOpen ? "" : "inert"}>
     <div class="a-head"><div><strong>Assistant</strong><div class="small muted">Ask about this purchase</div></div><span class="grow"></span><button data-a="toggleChat" aria-label="Close the assistant">Close</button></div>
-    <div class="chat" role="log" aria-live="polite">${chatMsgs.length ? chatMsgs.map((m) => `<div class="msg ${m.role}">${esc(m.content)}</div>`).join("") : `<div class="empty-chat"><strong>How can I help?</strong>I can explain where this purchase stands, compare the quotes, or draft the next email.<div class="suggest"><button data-a="say" data-say="What is the status?">Where does this purchase stand?</button><button data-a="say" data-say="compare">Compare the quotes</button><button data-a="say" data-say="What do you need from me?">What do you need from me?</button></div></div>`}</div>
+    <div class="chat" role="log" aria-live="polite">${chatMsgs.length ? chatMsgs.map((m) => `<div class="msg ${m.role}">${esc(m.content)}</div>`).join("") : `<div class="empty-chat"><strong>How can I help?</strong>Ask where this purchase stands, have the quotes compared, or get the next email drafted.<div class="suggest"><button data-a="say" data-say="What is the status?">Where does this purchase stand?</button><button data-a="say" data-say="compare">Compare the quotes</button><button data-a="say" data-say="What do you need from me?">What do you need from me?</button></div></div>`}</div>
     <div class="a-in"><input id="chat-in" aria-label="Message the assistant" placeholder="Ask or instruct…"><button data-a="chat">Send</button></div>
   </aside>
   ${S.chatOpen ? '<div class="scrim chat-scrim" data-a="toggleChat"></div>' : ""}
@@ -320,7 +367,7 @@ function startVoice() {
   if (!V.supported) { flash("Voice needs Chrome or Edge. You can still type to me.", "warn"); return; }
   V.on = true; render(true);
   S.guideKey = S.guide ? S.guide.key + S.guide.stage : undefined;
-  speak("Hello, this is the GMT procurement assistant. I will walk you through this purchase. " + (S.guide ? S.guide.say : ""), listen);
+  speak("Hello, this is the GMT procurement assistant. Here is where this purchase stands. " + (S.guide ? S.guide.say : ""), listen);
 }
 function stopVoice() { V.on = false; micLabel(); V.busy = false; V.speaking = false; try { V.rec && V.rec.abort(); } catch (e) {} if (window.speechSynthesis) speechSynthesis.cancel(); }
 function voiceAutoAdvance(g) {  // a new question arrived (e.g. emails drafted): ask it out loud
@@ -334,9 +381,9 @@ function voiceAutoAdvance(g) {  // a new question arrived (e.g. emails drafted):
 function approvalCard(a, p) {
   let b = "";
   const t = a.type;
-  if (t === "requirements_confirmation") b = `<p class="muted">I extracted the requirements from your documents. Confirm which are non-negotiable, whether an NDA is required, and what may be shared with vendors.</p>
+  if (t === "requirements_confirmation") b = `<p class="muted">The requirements were read from your documents. Confirm which are must-have, whether an NDA is required, and what may be shared with vendors.</p>
     ${p.open_questions.length ? `<ul class="tight">${p.open_questions.map((q) => `<li>${esc(q)}</li>`).join("")}</ul>` : ""}<button data-a="tab" data-t="Requirements">Review &amp; confirm</button>`;
-  else if (t === "vendor_source") b = `<p class="muted">Do you have an existing vendor list? Upload it (CSV / Excel / Google Sheet), otherwise I can discover vendors with Google Search &amp; Maps and enrich contacts with Apollo.</p>
+  else if (t === "vendor_source") b = `<p class="muted">Do you have an existing vendor list? Upload it (CSV / Excel / Google Sheet), otherwise suppliers can be found for you with Google Search &amp; Maps, with contacts added from Apollo.</p>
     <div class="row"><button data-a="tab" data-t="Vendors">Upload my vendor list</button><button class="ghost" data-a="discover">No list, discover vendors</button></div>`;
   else if (["outreach_batch", "negotiation", "meeting"].includes(t)) b = `<p class="muted">Review each email. Untick any you do not want sent; edit if needed. Documents are shared via restricted Google Drive links. Nothing leaves until you approve.</p>
     ${(a.emails || []).map((e) => { const ed = e.status === "draft" ? "" : "disabled"; return `<div class="email"><div class="row">
@@ -377,13 +424,13 @@ const reqsList = (reqs, c) => {
   const groups = {}; reqs.forEach((r) => (groups[r.category] = groups[r.category] || []).push(r));
   const order = Object.keys(CAT_LABEL).filter((k) => groups[k]).concat(Object.keys(groups).filter((k) => !CAT_LABEL[k])), nn = reqs.filter((r) => tickedByDefault(r, c)).length, must = reqs.filter((r) => r.mandatory).length,
     tbc = reqs.filter((r) => (r.issues || []).some((i) => i.startsWith("To be confirmed"))).length;
-  return `<p class="small muted" style="margin:8px 0 12px">${reqs.length} requirements found; the document says "must" or "shall" for ${must}. I ticked <strong>${nn}</strong> as non-negotiable: required certificates and hard limits a quotation can be checked against. A supplier that misses a ticked one is marked as failing. The rest are left for you to tick or leave as things to negotiate.${tbc ? ` <strong>${tbc}</strong> still have a value marked to be confirmed: fill those in before you contact suppliers.` : ""}</p>
+  return `<p class="small muted" style="margin:8px 0 12px">${reqs.length} requirements found; the document says "must" or "shall" for ${must}. <strong>${nn}</strong> were ticked as must-haves: required certificates and hard limits a quotation can be checked against. A supplier that misses a ticked one is marked as failing. The rest are left for you to tick or leave as things to negotiate.${tbc ? ` <strong>${tbc}</strong> still have a value marked to be confirmed: fill those in before you contact suppliers.` : ""}</p>
   ${order.map((k, i) => `<details class="reqgroup" ${i === 0 ? "open" : ""}><summary><strong>${CAT_LABEL[k] || esc(k)}</strong> <span class="muted small">${groups[k].length}</span></summary>${groups[k].map((r) => reqRow(r, c)).join("")}</details>`).join("")}`;
 };
 const lotsCard = (p, reqs) => {
   if (reqs.length < 4 || p.package) return p.package ? `<div class="card"><h3 style="margin:0">Part of package “${esc(p.package)}”</h3><p class="small muted" style="margin:6px 0 0">Each lot runs as its own purchase with its own suppliers and quotes. See the package total on the home page.</p></div>` : "";
   const lp = S.tmp.lots;
-  if (!lp) return `<div class="card"><div class="row"><div><h3 style="margin:0">Is this more than one purchase?</h3><p class="small muted" style="margin:4px 0 0">A big specification (for example a whole biogas upgrading centre) is usually bought as several lots from different suppliers. I can suggest the split; you decide.</p></div><span class="right"></span><button class="ghost" data-a="suggestLots">Suggest lots</button></div></div>`;
+  if (!lp) return `<div class="card"><div class="row"><div><h3 style="margin:0">Is this more than one purchase?</h3><p class="small muted" style="margin:4px 0 0">A big specification (for example a whole biogas upgrading centre) is usually bought as several lots from different suppliers. A split can be suggested; you decide.</p></div><span class="right"></span><button class="ghost" data-a="suggestLots">Suggest lots</button></div></div>`;
   if (!lp.lots.length) return `<div class="card">${banner(esc(lp.note || "No split suggested."), "info")}</div>`;
   return `<div class="card"><h3 style="margin-top:0">Suggested lots</h3><p class="small muted">Rename, untick or accept. Each ticked lot becomes its own purchase with its requirements${lp.shared.length ? ` plus ${lp.shared.length} shared commercial requirement(s)` : ""}. Nothing is created until you confirm.</p>
   ${lp.lots.map((l, i) => `<div class="row" style="margin:8px 0;align-items:flex-start"><input type="checkbox" class="lot-pick" data-i="${i}" checked><div style="flex:1"><input class="lot-name" data-i="${i}" value="${esc(l.name)}"><div class="small muted" style="margin-top:2px">${l.requirement_ids.length} requirement(s): ${esc(l.requirements.slice(0, 3).join("; "))}${l.requirements.length > 3 ? "…" : ""}</div></div></div>`).join("")}
@@ -394,11 +441,11 @@ TAB.Requirements = async (p) => {
   const reqs = await api(`/projects/${p.id}/requirements`);
   const c = p.requirements_confirmed;
   const sh = p.shareable || {};
-  return `${c ? banner("Requirements confirmed. You can still adjust sharing / NDA below.", "ok") : ""}
+  return `${c ? banner("Must-haves met. You can still adjust sharing / NDA below.", "ok") : ""}
   <div class="card"><div class="row"><h2 style="margin:0">Extracted requirements</h2>${c ? "" : '<button class="ghost sm right" data-a="reextract">Re-extract</button>'}</div>
   ${reqsList(reqs, c)}</div>
   ${lotsCard(p, reqs)}
-  <div class="grid2"><div class="card"><h3>Add a non-negotiable not in the documents</h3>
+  <div class="grid2"><div class="card"><h3>Add a must-have not in the documents</h3>
   <div class="col"><select id="x-cat">${["budget", "delivery", "warranty", "certification", "commercial", "technical", "other"].map((x) => `<option>${x}</option>`).join("")}</select>
   <input id="x-text" placeholder="e.g. Maximum budget USD 200,000 / Delivery within 60 days / ISO 9001">
   <button data-a="${c ? "addReq" : "queueExtra"}">${c ? "Add" : "Add to confirmation"}</button>
@@ -426,7 +473,7 @@ TAB.Vendors = async (p) => {
   ${vs.map((v) => { const open = S.tmp.open === v.id; return `<tr><td>${v.rank ?? "n/a"}</td><td><strong>${esc(v.name)}</strong> ${v.diligence && v.diligence.status && v.diligence.status !== "ok" ? ddBadge(v.diligence) : ""}<div class="small muted">${esc(v.email || "no email")} · ${esc(v.source.replace("_", " "))}${v.previous_gmt_relationship ? " · previous GMT vendor" : ""}</div>${(() => { const c = (v.profile || {}).companies_house; return c && c.company_number ? `<div class="small">${badge(c.status === "active" ? "UK company verified" : "Company " + c.status, c.status === "active" ? "green" : "red")} <span class="muted">No. ${esc(c.company_number)}</span></div>` : ""; })()}</td>
   <td>${badge(v.status)}</td><td><strong>${v.total_score.toFixed(0)}</strong><div class="bar"><div style="width:${v.total_score}%"></div></div></td>${CRIT.map((c) => `<td class="small">${v.scores[c] != null ? Math.round(v.scores[c]) : "n/a"}</td>`).join("")}
   <td class="small">${esc(v.missing_info.slice(0, 2).join(", "))}${v.missing_info.length > 2 ? "…" : ""}</td><td><button class="ghost sm" data-a="openVendor" data-id="${v.id}">${open ? "Hide" : "Evidence"}</button></td></tr>
-  ${open ? `<tr><td colspan="11"><div class="grid2"><div><h3>Due diligence</h3>${ddChecks(v.diligence)}<h3>Why this score</h3><ul class="tight small">${Object.entries(v.score_basis).filter(([k]) => k[0] !== "_").map(([k, t]) => `<li><strong>${esc(k)}:</strong> ${esc(t)}</li>`).join("")}</ul>
+  ${open ? `<tr><td colspan="11"><div class="grid2"><div><h3>Supplier checks</h3>${ddChecks(v.diligence)}<h3>Why this score</h3><ul class="tight small">${Object.entries(v.score_basis).filter(([k]) => k[0] !== "_").map(([k, t]) => `<li><strong>${esc(k)}:</strong> ${esc(t)}</li>`).join("")}</ul>
   <h3 style="margin-top:8px">Missing information</h3><ul class="tight small">${v.missing_info.map((m) => `<li>${esc(m)}</li>`).join("")}</ul>
   <h3 style="margin-top:8px">Contacts</h3><ul class="tight small">${v.contacts.map((c) => `<li>${esc(c.name)} ${esc(c.title || "")} ${esc(c.email || "")} ${esc(c.phone || "")}</li>`).join("")}${v.phone ? `<li>${esc(v.phone)}</li>` : ""}</ul>
   <div class="row" style="margin-top:8px"><label><input type="checkbox" data-a="vPrev" data-id="${v.id}" ${v.previous_gmt_relationship ? "checked" : ""}> Previous GMT relationship</label>
@@ -442,7 +489,7 @@ TAB.Outreach = async (p) => {
   const L = { requirements_confirmed: "Requirements & sharing confirmed", gmail_connected: "Gmail connected (Maton)", template: "Email template", signature: "Company signature", nda_answered: "NDA question answered", nda_cleared_for_documents: "NDA signed (if required, before documents are shared)", legal_act_confirmed: "Legal confirmed Procurement Act 2023 applicability" };
   const batch = p.pending_approvals.some((a) => a.type === "outreach_batch");
   return `${!st.maton_live ? banner("No client Maton key is saved for this project: sends are simulated and recorded only. Paste the client Maton API key under Connect your Gmail to send real emails.", "warn") : ""}
-  ${p.manager_email_verified ? "" : `<div class="card"><h2>Confirm your email</h2><p class="small muted">Any email address works. I send a code to it through AgentMail; once confirmed I send you approvals and progress there and you can reply to me.</p>
+  ${p.manager_email_verified ? "" : `<div class="card"><h2>Confirm your email</h2><p class="small muted">Any email address works. A code is sent to it; once confirmed, approvals and progress are emailed there and you can reply by email.</p>
   <div class="row"><input id="owner-email" style="flex:1" placeholder="you@yourcompany.com" value="${esc(p.manager_email)}"><button data-a="sendCode">Send code</button></div>
   <div class="row" style="margin-top:8px"><input id="owner-code" style="flex:1" placeholder="6-digit code from the email"><button data-a="confirmCode">Confirm</button></div></div>`}
   ${batch ? banner('Email drafts are waiting for your approval. <button class="sm" data-a="tab" data-t="Review">Review &amp; approve</button>', "warn") : ""}
@@ -484,7 +531,7 @@ TAB.Responses = async (p) => {
 
 const srcNote = (v, f) => { const s = (v.sources || {})[f]; return s ? `<div class="small muted" style="margin-top:2px">Found in ${s.file ? "<strong>" + esc(s.file) + "</strong>" : "the reply"}: “${esc(s.text)}”</div>` : ""; };
 const GSTATE = { pass: ["confirmed", "ok"], fail: ["does not meet", "bad"], unknown: ["open", "gray"] };
-const gatesCard = (g) => `<div class="card" style="border-color:var(--brand)"><div class="row"><h3 style="margin:0">${esc(g.vendor)}: requirements checklist</h3><span class="right"></span><button class="ghost sm" data-a="closeGates">Close</button></div>
+const gatesCard = (g) => `<div class="card" style="border-color:var(--brand)"><div class="row"><h3 style="margin:0">${esc(g.vendor)}: must-have checklist</h3><span class="right"></span><button class="ghost sm" data-a="closeGates">Close</button></div>
   <p class="small muted" style="margin:6px 0 10px">${g.summary.pass} of ${g.summary.total} confirmed. Suppliers answer by email ("Q41: Yes"); you can also confirm or reject any line yourself, for example after a call or from their data sheet.</p>
   ${g.gates.map((r) => `<div class="row" style="padding:7px 0;border-top:1px solid var(--line);align-items:flex-start"><div style="flex:1">${esc(r.text)}${r.source === "manager" ? `<div class="small muted">You marked this ${r.answer === "yes" ? "confirmed" : "not met"}${r.value ? ": " + esc(r.value) : ""}</div>` : r.evidence ? `<div class="small muted">Supplier: “${esc(r.value || r.evidence)}”</div>` : ""}</div>${r.result === "unknown" && r.partial ? badge(`${r.matched} of ${r.needed} standards listed`, "warn") : badge(...GSTATE[r.result])}
   <button class="${r.answer === "yes" ? "ok" : "ghost"} sm" data-a="gateSet" data-id="${r.id}" data-v="yes">Confirmed</button><button class="${r.answer === "no" ? "danger" : "ghost"} sm" data-a="gateSet" data-id="${r.id}" data-v="no">Does not meet</button>${r.answer ? `<button class="ghost sm" data-a="gateSet" data-id="${r.id}" data-v="clear">Clear</button>` : ""}</div>`).join("")}</div>`;
@@ -500,9 +547,9 @@ const riskList = (a) => {
   const li = (arr) => `<ul class="tight small">${arr.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
   return (rest.length ? li(rest) : "") + (open.length ? `<details class="small"><summary><strong>${open.length}</strong> requirement${open.length > 1 ? "s" : ""} not yet confirmed</summary>${li(open.map((x) => x.slice(19)))}</details>` : "") || "-";
 };
-const gateBadge = (g) => { const t = g ? g.pass + g.fail + g.unknown : 0; return !t ? '<span class="muted">no gates set</span>' : `<strong>${g.pass} of ${t}</strong> confirmed${g.fail ? " " + badge(g.fail + " not met", "bad") : ""}${g.unknown ? `<div class="small muted">${g.unknown} still open</div>` : ""}<button class="ghost sm" data-a="openGates" data-v="${S.curVendorId || ""}">Checklist</button>`; };
+const gateBadge = (g) => { const t = g ? g.pass + g.fail + g.unknown : 0; return !t ? '<span class="muted">no must-haves set</span>' : `<strong>${g.pass} of ${t}</strong> confirmed${g.fail ? " " + badge(g.fail + " not met", "bad") : ""}${g.unknown ? `<div class="small muted">${g.unknown} still open</div>` : ""}<button class="ghost sm" data-a="openGates" data-v="${S.curVendorId || ""}">Checklist</button>`; };
 const DD = { ok: ["checks passed", "ok"], review: ["needs a look", "warn"], blocked: ["blocked", "bad"] };
-const ddBadge = (d) => (d && d.status ? badge("Due diligence: " + DD[d.status][0], DD[d.status][1]) : "");
+const ddBadge = (d) => (d && d.status ? badge("Supplier checks: " + DD[d.status][0], DD[d.status][1]) : "");
 const ddDetails = (d) => (!d || !d.checks ? "" : `<details class="small"><summary>${d.checks.length} checks</summary>${ddChecks(d)}</details>`);
 const ddChecks = (d) => (!d || !d.checks ? "" : `<ul class="tight small">${d.checks.map((c) => `<li>${badge(c.result === "pass" ? "pass" : c.result === "fail" ? "fail" : c.result === "warn" ? "check" : "unknown", { pass: "ok", fail: "bad", warn: "warn" }[c.result] || "gray")} <strong>${esc(c.label)}:</strong> ${esc(c.detail)}</li>`).join("")}</ul>`);
 const PRIO_HELP = { balanced: "Even mix of fit, price, delivery and reputation", lowest_price: "Price counts most", fastest_delivery: "Delivery time counts most", lowest_risk: "Proven suppliers and technical fit count most" };
@@ -514,10 +561,10 @@ TAB.Compare = async (p) => {
   const li = (a) => `<ul class="tight small">${a.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
   const rows = [["Rank / score", (v) => `<strong>#${v.rank} · ${v.total_score}</strong>`], ["Price", (v) => money(v.price, v.currency) + (v.verified ? " " + badge("checked", "ok") : "")],
     ["Running cost / year", (v) => (v.annual_running_cost ? money(v.annual_running_cost, v.currency) : '<span class="muted">not entered</span>')],
-    ["Lifetime cost", (v) => (v.lifetime_cost ? `<strong>${money(v.lifetime_cost, v.currency)}</strong><div class="small muted">over ${v.lifetime_years} years</div>` : '<span class="muted">add running cost</span>')],
+    ["Cost over time", (v) => (v.lifetime_cost ? `<strong>${money(v.lifetime_cost, v.currency)}</strong><div class="small muted">over ${v.lifetime_years} years</div>` : '<span class="muted">add running cost</span>')],
     ["Figures", (v) => `<button class="ghost sm" data-a="checkFigures" data-v="${v.vendor_id}">Check / edit</button>`], ["Delivery", (v) => (v.delivery_days ? v.delivery_days + " days" : "n/a")],
     ["Warranty", (v) => (v.warranty_months ? v.warranty_months + " months" : "n/a")], ["Certifications", (v) => esc((v.certifications || []).join(", ") || "n/a")], ["Payment terms", (v) => esc(v.payment_terms || "n/a")],
-    ["Requirements confirmed", (v) => gateBadge(v.gates).replace('data-v=""', `data-v="${v.vendor_id}"`)], ["Due diligence", (v) => ddBadge(v.diligence) + ddDetails(v.diligence)], ["Non-negotiables", (v) => badge(v.compliant ? "all met / no failure" : "FAILS", v.compliant ? "ok" : "bad")], ["Previous GMT vendor", (v) => (v.previous_relationship ? "Yes" : "No")],
+    ["Must-haves met", (v) => gateBadge(v.gates).replace('data-v=""', `data-v="${v.vendor_id}"`)], ["Supplier checks", (v) => ddBadge(v.diligence) + ddDetails(v.diligence)], ["Must-haves", (v) => badge(v.compliant ? "all met / no failure" : "FAILS", v.compliant ? "ok" : "bad")], ["Previous GMT vendor", (v) => (v.previous_relationship ? "Yes" : "No")],
     ["Pros", (v) => li(v.pros)], ["Cons", (v) => li(v.cons)], ["Risks / open items", (v) => riskList(v.risks)]];
   return `${prios}<div class="card"><h2>AI recommendation</h2><p>${esc(c.recommendation.summary)}</p>
   <button class="ghost" data-a="researchRep">Research public reputation of the shortlist</button>
@@ -566,8 +613,8 @@ const ACT = {
   openStep: (el) => { S.drawer = STEPS[+el.dataset.i].tabs[0]; render(true); },
   voice: () => { V.on ? (stopVoice(), render(true)) : startVoice(); },
   say: async (el) => { await api(`/projects/${pid()}/chat`, "POST", { message: el.dataset.say }); render(true); },
-  sendCode: guard(async () => { const r = await api(`/projects/${pid()}/manager-email`, "POST", { email: val("owner-email") }); flash(r.verified ? "That email is already confirmed." : "I emailed you a code. Reply to that email with it, or type it here.", "ok"); render(true); }),
-  confirmCode: guard(async () => { await api(`/projects/${pid()}/manager-email/confirm`, "POST", { code: val("owner-code") }); flash("Email confirmed. I will email you approvals and progress.", "ok"); render(true); }),
+  sendCode: guard(async () => { const r = await api(`/projects/${pid()}/manager-email`, "POST", { email: val("owner-email") }); S.tmp.codeSent = !r.verified; flash(r.verified ? "That email is already confirmed." : "A code is on its way. Type it in here, or reply to that email with it.", "ok"); render(true); }),
+  confirmCode: guard(async () => { await api(`/projects/${pid()}/manager-email/confirm`, "POST", { code: val("owner-code") }); flash("Email confirmed. Approvals and progress will be emailed to you.", "ok"); render(true); }),
   saveTok: () => { localStorage.gmt_api = (val("tok-in") || "").trim(); render(true); },
   tokens: () => { const a = prompt("API token (leave blank if none)", tok.api); if (a !== null) localStorage.gmt_api = a; const l = prompt("Legal token (GMT legal team only)", tok.legal); if (l !== null) localStorage.gmt_legal = l; render(true); },
   editProject: guard(async (el) => { const n = prompt("Rename this purchase", el.dataset.name); if (n === null) return; if (n.trim().length < 2) { flash("Name must be at least 2 characters.", "warn"); return; } await api(`/projects/${el.dataset.id}`, "PATCH", { name: n.trim() }); render(true); }),
@@ -600,7 +647,7 @@ const ACT = {
     const nda = document.querySelector("input[name=nda]:checked");
     if (!nda) throw new Error("Please answer whether an NDA is required.");
     await api(`/projects/${pid()}/requirements/confirm`, "POST", { requirements: [...document.querySelectorAll(".nn")].map((c) => ({ id: +c.dataset.id, non_negotiable: c.checked })), extra: S.tmp.extra || [], nda_required: nda.value === "1", nda_signed: chk("nda-signed"), shareable: shareVals() });
-    S.tmp.extra = []; S.drawer = null; flash("Requirements confirmed.", "ok");
+    S.tmp.extra = []; S.drawer = null; flash("Must-haves met.", "ok");
   },
   saveSettings: async () => { const nda = document.querySelector("input[name=nda]:checked"); await api(`/projects/${pid()}/settings`, "PATCH", { nda_required: nda ? nda.value === "1" : null, nda_signed: chk("nda-signed"), shareable: shareVals() }); flash("Saved.", "ok"); },
   sheetVendors: async () => { const r = await api(`/projects/${pid()}/documents/google-sheet`, "POST", { url: val("vsheet"), kind: "vendor_list" }); flash(`Imported ${(r.import || {}).added ?? 0} vendors.`, "ok"); },

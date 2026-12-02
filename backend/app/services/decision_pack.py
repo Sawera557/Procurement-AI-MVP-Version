@@ -85,21 +85,21 @@ def build_pack(db: Session, project: Project) -> str:
     table = ("<table><thead><tr><th></th>" + head + "</tr></thead><tbody>" +
              line("Rank / score", lambda v: f"#{v['rank']} · {v['total_score']}") +
              line("Price", lambda v: e(_money(v["price"], v["currency"]))) +
-             line("Lifetime cost", lambda v: (e(_money(v["lifetime_cost"], v["currency"])) + f" over {v['lifetime_years']} yrs") if v.get("lifetime_cost") else "not entered") +
+             line("Cost over time", lambda v: (e(_money(v["lifetime_cost"], v["currency"])) + f" over {v['lifetime_years']} yrs") if v.get("lifetime_cost") else "not entered") +
              line("Delivery", lambda v: f"{v['delivery_days']} days" if v["delivery_days"] else "n/a") +
              line("Warranty", lambda v: f"{v['warranty_months']} months" if v["warranty_months"] else "n/a") +
              line("Certifications", lambda v: e(", ".join(map(str, v["certifications"])) or "n/a")) +
              line("Payment terms", lambda v: e(str(v["payment_terms"] or "n/a"))) +
-             line("Due diligence", lambda v: ddcell(v.get("diligence") or {})) +
-             line("Requirements confirmed", lambda v: gates_cell(v.get("gates") or {})) +
-             line("Non-negotiables", lambda v: '<span class="ok">All met</span>' if v["compliant"] else '<span class="bad">Fails</span>') +
+             line("Supplier checks", lambda v: ddcell(v.get("diligence") or {})) +
+             line("Must-haves confirmed", lambda v: gates_cell(v.get("gates") or {})) +
+             line("Must-haves met", lambda v: '<span class="ok">All met</span>' if v["compliant"] else '<span class="bad">Fails</span>') +
              line("Pros", lambda v: li(v["pros"])) + line("Cons", lambda v: li(v["cons"])) + line("Risks / open items", lambda v: risks_html(v["risks"])) +
              "</tbody></table>") if vendors else '<p class="muted">No supplier has quoted yet.</p>'
 
     decision = (f"<p><strong>Selected supplier:</strong> {e(chosen.name)}</p>" if chosen else
                 '<p class="muted">No supplier has been selected yet. This pack is a draft for the decision.</p>')
     reqs_html = "<table><thead><tr><th>Requirement</th><th>Category</th><th>Priority</th></tr></thead><tbody>" + "".join(
-        f"<tr><td>{e(r.text)}</td><td>{e(r.category)}</td><td>{'Non-negotiable' if r.non_negotiable else e(r.priority or '')}</td></tr>" for r in reqs) + "</tbody></table>" if reqs else ""
+        f"<tr><td>{e(r.text)}</td><td>{e(r.category)}</td><td>{'Must-have' if r.non_negotiable else e(r.priority or '')}</td></tr>" for r in reqs) + "</tbody></table>" if reqs else ""
     appr = "<table><thead><tr><th>When</th><th>Decision</th><th>By</th></tr></thead><tbody>" + "".join(
         f"<tr><td>{e(str(a.decided_at or a.created_at)[:16])}</td><td>{e(a.title or a.type)}: <strong>{e(a.status)}</strong>{(' - ' + e(a.comment)) if a.comment else ''}</td><td>{e(a.decided_by or '')}</td></tr>"
         for a in approvals) + "</tbody></table>" if approvals else '<p class="muted">No decisions recorded yet.</p>'
