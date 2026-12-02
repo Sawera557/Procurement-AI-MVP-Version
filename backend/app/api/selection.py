@@ -66,6 +66,14 @@ def prepare_selection(pid: int, db: Session = Depends(get_db)):
     p.stage, p.status = "selection", "Preparing final comparison"
     audit.log(db, "manager", "selection_started", pid, "project", pid)
     db.commit()
+    try:  # pick up replies that arrived since the last scheduled poll, so "Compare now" never shows an empty table
+        from ..services import responses
+        responses.collect(db, p)
+        db.commit()
+    except Exception as exc:  # a mailbox hiccup must not block the comparison
+        db.rollback()
+        audit.log(db, "system", "collect_before_compare_failed", pid, "project", pid, error=str(exc)[:200])
+        db.commit()
     workflow.advance_async(pid)
     return {"queued": True}
 

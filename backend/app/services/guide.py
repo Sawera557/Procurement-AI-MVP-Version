@@ -78,6 +78,8 @@ def guide(db: Session, p: Project) -> dict:
         opts = [{"label": "Compare now", "say": "compare"}]
     elif p.stage == "selection":
         title, say = "Preparing comparison", "Building your comparison."
+    elif p.stage == "contract" and "legal_review" in pend:
+        title, say, tip = "With legal", "The contract is with GMT legal. You will be told as soon as they decide.", "Legal records the decision with the legal token; nothing else is needed from you."
     elif p.stage == "contract":
         title, say, tip = "Add the contract", "Add the supplier's contract and it will be checked.", "It is compared with their quote."
     elif p.stage == "closed":

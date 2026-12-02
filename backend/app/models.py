@@ -53,7 +53,7 @@ class Project(Base):
     legal_act_status: Mapped[str] = mapped_column(String(20), default="unconfirmed")  # unconfirmed|applies|not_applicable
     legal_act_notes: Mapped[str] = mapped_column(Text, default="")
     selected_vendor_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    final_status: Mapped[str] = mapped_column(String(60), default="")
+    final_status: Mapped[str] = mapped_column(String(300), default="")
     # Outreach preconditions the manager must explicitly settle (None / False = not yet)
     budget_confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
     competing_quotes_configured: Mapped[bool] = mapped_column(Boolean, default=False)
