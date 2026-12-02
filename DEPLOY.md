@@ -15,7 +15,7 @@ The dashboard asks for your `API_TOKEN` (the "tokens" button, top right).
 Handy checks:
 
 ```powershell
-.venv\Scripts\python -m pytest -q                       # 36 tests
+.venv\Scripts\python -m pytest -q                       # 135 tests (about 1.5 minutes)
 .venv\Scripts\python scripts\manager_acceptance.py      # full pump scenario, email simulated, no LLM
 $env:WITH_LLM="1"; .venv\Scripts\python scripts\manager_acceptance.py   # same, using the real LLM keys
 ```
@@ -41,7 +41,7 @@ Use a host that runs a Docker container 24/7 with managed PostgreSQL. Any of the
 | Any VPS (Hetzner, DigitalOcean) | `docker build` + `docker run`, put Caddy/nginx in front for HTTPS |
 
 **Run exactly one instance.** The scheduler lives inside the process; two copies would double-send follow-ups.
-(The old Next.js `frontend/` folder is unused. The dashboard is served by the backend itself, so you deploy one service.)
+(The old Next.js `frontend/` folder was removed. The dashboard is served by the backend itself, so you deploy one service.)
 
 ## 3. Deploy on Render (step by step)
 
@@ -62,6 +62,7 @@ Use a host that runs a Docker container 24/7 with managed PostgreSQL. Any of the
 | `SECRETS_KEY` | yes | Encrypts each project's Maton key: `python -c "from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())"`. **Keep a copy; losing it means re-entering client keys.** Set it so no key file is needed on a host without a disk |
 | `CORS_ORIGINS` | yes | Your app URL, e.g. `https://gmt-procurement-ai.onrender.com` |
 | `DEV_MODE` | yes | `false` in production |
+| `RUN_MIGRATIONS` | yes | `true`: start-up applies database migrations (Alembic) instead of the development shortcut. Set in `render.yaml`. See "Database migrations" below |
 | `AGENTMAIL_API_KEY` | for email with the manager | |
 | `MANAGER_EMAILS`, `LEGAL_EMAIL` | optional | Managers can confirm any address from the dashboard; this is a pre-trusted list. `LEGAL_EMAIL` receives contract reviews |
 | `GEMINI_API_KEY`, `NVIDIA_API_KEY`, `ANTHROPIC_API_KEY` | optional | At least one for good extraction; none = rules only |
@@ -69,8 +70,17 @@ Use a host that runs a Docker container 24/7 with managed PostgreSQL. Any of the
 | `MATON_API_KEY` (platform) | for Drive/Sheets | Files and activity log. Never used for Gmail |
 | `STORAGE_BACKEND=google`, `DRIVE_FOLDER_ID`, `ACTIVITY_SHEET_ID` | recommended on hosts without a disk | Uploads go to one Drive folder, audit trail to one Sheet |
 | `GOOGLE_API_KEY`, `GOOGLE_CSE_ID`, `APOLLO_API_KEY`, `COMPANY_INFO_API` | optional | Supplier discovery and Companies House |
+| `BLOCKED_COUNTRIES`, `REVIEW_COUNTRIES` | optional | Due-diligence policy, comma-separated. Defaults: blocked `russia,belarus,iran,north korea,syria,cuba,myanmar`; review `china,turkey,united arab emirates,india,pakistan`. A blocked supplier is capped at 40 and can never be emailed |
+| `WATCHLIST_NAMES` | optional | Companies GMT must not deal with (matched against supplier names) |
+| `BASELINE_CERTIFICATIONS` | optional | e.g. `ISO 9001,CE`: a quoted supplier offering none of these is flagged for review |
+| `CHASE_AFTER_DAYS` | optional | Default `5`: a supplier that has not replied this long after our last email is due a drafted reminder (approval still required) |
+| `READ_BUDGET_SECONDS`, `REVIEW_BUDGET_SECONDS` | optional | Time limits when reading a specification: `90` and `45`. Raise them only if your AI providers are slow |
 
 The **client's Maton key is not an environment variable**: the manager pastes it per project (Outreach > Connect Gmail).
+
+### Database migrations
+
+With `RUN_MIGRATIONS=true` the service applies Alembic migrations at start-up (`python -m app.migrate` does the same by hand). They ship inside the image (`app/migrations`), so nothing else has to be copied. On an existing database that predates migrations, missing columns are added and the schema is stamped as current; nothing is dropped or rebuilt. Take a database backup before the first start of a new version that changes the schema.
 
 ## 4. Docker (any host)
 
@@ -86,9 +96,9 @@ For a quick local PostgreSQL: `docker compose up -d db` in `D:\Procurement-AI`, 
 ## 5. Before real use
 
 - [ ] Rotate every key that has ever been in `.env.bak` or shared in a chat or screenshot.
-- [ ] Run one real RFQ to your own email: Gmail via the client's Maton key and the AgentMail confirmation code have not yet run against live services.
+- [ ] Run `LIVE_TEST.md` with your own mailboxes: a real Gmail conversation (RFQ, quote, negotiation, PDF matrix) has passed between two test accounts, but the AgentMail confirmation code has not run against a live mailbox. Set `DEMO_REDIRECT_EMAIL` so a mistake cannot reach a real supplier.
 - [ ] Use PostgreSQL (not SQLite) and enable the host's database backups.
 - [ ] Serve over HTTPS only (Render/Railway/Fly do this for you).
 - [ ] Keep `DEV_MODE=false`; check `GET /api/security` shows no critical findings.
-- [ ] Tables are created at startup; add Alembic migrations before changing the schema on a live database.
-- [ ] OCR for scanned PDFs needs Tesseract, which this image does not include (text PDFs work).
+- [ ] Set `RUN_MIGRATIONS=true` (Render does this from `render.yaml`). A database created before migrations existed is stamped as current on first start, not rebuilt. After changing a model run `python -m app.migrate new "describe the change"`, review the file, commit it; a test fails if a model changes without one.
+- [ ] Scanned PDFs and photos are read by a vision model (Claude or Gemini key needed); Tesseract is only a fallback and this image does not include it. Without an AI key, text PDFs still work but scans are not read.

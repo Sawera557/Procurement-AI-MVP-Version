@@ -38,6 +38,12 @@ not a decision left to a prompt. That is deliberate for a procurement system wit
 6. **Choose a vendor and check the contract.** You select the vendor. The contract is compared with the quotation and your requirements, risks are flagged, and it goes to legal. Legal's decision needs a separate legal token.
 7. **Run it all by email.** The manager can work only from their inbox: email `New project: <name>` with the spec attached and the budget and deadline in the message. Every approval is emailed with the exact reply to send (`approve 7`, `select vendor 3`).
 8. **Audit everything.** Every action by the AI, the manager and the system is logged, and optionally mirrored to a Google Sheet.
+9. **Buy a big package as lots.** One long specification (for example a whole biomethane centre) is split into lots; each lot is its own purchase with its own suppliers and quotes, and the home page shows the package total.
+10. **Check suppliers before contacting them.** Every supplier gets an explainable due-diligence screen (country risk, watch list, company registry, baseline certifications, GMT approved-supplier list); a blocked supplier can never be emailed.
+11. **Make suppliers confirm every non-negotiable.** The RFQ lists each one as a numbered question; answers in the email, in a PDF/Excel/Word matrix or in a photo are read and decide pass or fail.
+12. **Compare on real cost.** Running costs give a lifetime cost; the manager can check or correct any figure the AI read, and every figure shows the sentence it came from.
+13. **Keep it moving.** A daily worklist shows what needs you; suppliers that go quiet get a drafted reminder (approval still required); deadlines are tracked per purchase.
+14. **Hand the board a pack.** A printable decision pack (save as PDF) has the recommendation, comparison, requirements, decisions and activity trail.
 
 ---
 
@@ -81,7 +87,7 @@ tools" for a pump purchase are rejected, with reasons the manager can overrule).
 | Relationship | 10% | Previous GMT business |
 
 A vendor that fails a non-negotiable is capped at 40. A vendor with no quote yet is scored as "preliminary" (and one that was contacted
-but never answered is penalised). Each score shows its reason and what is still missing.
+but never answered is penalised). Each score shows its reason and what is still missing. These weights are the default ("Balanced"); the manager can pick another mix per purchase (section 7).
 
 **4. Outreach.** Before anything is sent the system checks: requirements confirmed, budget settled, competing-quotes policy
 chosen, Gmail connected for the project, legal confirmation of Procurement Act 2023 applicability, and NDA signed if documents
@@ -124,6 +130,10 @@ creates the project, stores the files, reads the requirements and replies with w
 5. No autonomous vendor selection: only a manager decision selects.
 6. No contract approval by the AI: legal decides, with a separate token.
 7. Fail-closed security: no `API_TOKEN` means every API call returns 503 (except with `DEV_MODE`); `GET /api/security` lists what is unsafe.
+8. No email to a supplier that failed due diligence (blocked country, watch list, struck-off company).
+9. Uploads must be what their name says: a program renamed `.pdf`, a fake PDF or binary "text" is refused (HTTP 400); 25 MB maximum.
+10. The compliance questionnaire only uses wording already cleared for suppliers (never the budget, nothing internal or uncertain) and only if the manager allowed technical details to be shared.
+11. An email that raises a requirement a supplier says it cannot meet is never sent automatically, even when negotiation auto-send is on.
 
 ---
 
@@ -148,31 +158,77 @@ creates the project, stores the files, reads the requirements and replies with w
 
 ---
 
-## 7. Project layout
+## 7. Day-to-day features
+
+### Starting and structuring a purchase
+- **Drop a spec to start.** On the home page, drop a PDF, Word or Excel file: the purchase is created from the file name and the spec is read. A long document is split at its headings and read in parallel, with time limits (`READ_BUDGET_SECONDS`, default 90, then the rule-based reader covers a section; `REVIEW_BUDGET_SECONDS`, default 45, then the second-opinion review is skipped). A 15,000-character technical requirements document takes about 1 to 2 minutes instead of 4.
+- **Requirements screen.** Grouped by category, one line each, duplicates removed. Values the document leaves open (`[TBC]`) are flagged "GMT to confirm".
+- **Non-negotiable defaults.** Not every "must" is a gate. A requirement is pre-ticked only if it is a required standard or certificate, a hard delivery/warranty/budget limit, or a measurable performance limit (`services/req_defaults.py`). Site and feed conditions, values still to be confirmed and anything unmeasurable are left unticked, and each row says why. On the real GMT TRD: 24 of 55 ticked instead of 42.
+- **Lots and packages.** "Suggest lots" proposes how a specification divides (validated: every requirement lands in exactly one lot); on confirmation each lot becomes its own purchase in a package with copied, unconfirmed requirements. The home page groups lots, shows the master specification apart, and a package total (selected or cheapest quote per lot).
+
+### Choosing suppliers
+- **Priorities.** Balanced, lowest price, fastest delivery or lowest risk (`/api/projects/{id}/priorities`, custom weights through the API); suppliers re-rank immediately and the Excel export uses the same weights.
+- **Due diligence** (`services/diligence.py`). Approved-supplier list, country risk, watch list, Companies House status and baseline certifications, each with its reason; unknown is never a pass. A blocked supplier is capped at 40 and cannot be emailed. Configure with `BLOCKED_COUNTRIES`, `REVIEW_COUNTRIES`, `WATCHLIST_NAMES`, `BASELINE_CERTIFICATIONS`. This is a first screen, not a formal sanctions check.
+- **GMT approved suppliers.** Import a CSV (name, website, email, notes) or add names on the home page; a match counts as a known relationship.
+
+### Compliance questionnaire
+- The RFQ lists every non-negotiable as `Q<id>: <requirement>` and asks for Yes, No or a value. **Ask suppliers to confirm requirements** (Compare) drafts a follow-up, for approval, asking only for what is still open; if a follow-up is already waiting, the questions are added to it.
+- Answers are read from `Q41: Yes` lines, table rows (`Q41 | wording | Yes | note`), Excel rows, PDF tables, Word text and photos or scans (a vision model, Tesseract as fallback). A quoted line, an echo of our own question or an ordinary sentence starting "Q3" is never an answer. A prose reply goes to the AI only if it quotes the reply verbatim as evidence.
+- An answer decides the gate: yes passes, no fails, a value is checked against a numeric limit. The manager can confirm, reject or clear any line (Compare, Checklist); the manager's answer wins.
+- **Score effect.** A missing certificate is never "fails", only "not confirmed". Mandatory certificates cap the score: none confirmed 60, rising 40 points as certificates are confirmed (half = 80), no cap when all are; a requirement naming several standards earns credit for the share the quote lists.
+
+### Quotes and cost
+- **Check figures.** Any supplier's price, delivery, warranty and running cost can be checked or corrected; the figure is saved as verified and the AI's original reading stays on file. Each figure shows the line (and attachment) it came from.
+- **Lifetime cost.** With a running cost per year the comparison shows lifetime cost over N years (default 10); when every quoted supplier has a running cost the cost score uses it.
+- **Attachments.** PDF, Excel, Word, text, CSV and photos (png, jpg, webp) sent by suppliers are stored and read like the email itself.
+
+### Negotiation
+Drafts say what is wrong: the supplier's number, GMT's requirement and the ask ("you quoted 75 days and our requirement is 60 days or less. Can you meet 60 days?"). Requirements the supplier says it cannot meet are raised as their own point. Price names only the supplier's own quote and the improvement bound the manager approved, never the internal ceiling or another supplier's offer. Follow-ups carry reply headers so the supplier sees one conversation.
+
+### Keeping things moving
+- **Today.** The home page lists what needs the manager, most urgent first: waiting for approval, overdue, due within 3 days, suppliers gone quiet (`GET /api/pipeline`). Each purchase can have a quote deadline.
+- **Chasers.** A supplier contacted but silent for `CHASE_AFTER_DAYS` (default 5) gets a drafted reminder in the RFQ's thread, at most two, never duplicated; drafts only, the batch needs approval. Runs every 6 hours; `POST /api/projects/{id}/chase` does it on demand.
+
+### Decision and record
+- **Decision pack.** `GET /api/projects/{id}/decision-pack`: printable HTML (browser: Print, Save as PDF) with the recommendation, supplier comparison (price, running and lifetime cost, delivery, warranty, certificates, requirements confirmed, due diligence, risks), requirements, decisions and the activity trail.
+- **Excel ranking** (`/export.xlsx`) and the full audit log remain.
+
+### Operations
+- **Migrations.** Alembic runs from code: `python -m app.migrate` upgrades the database; `python -m app.migrate new "message"` writes a migration from model changes. `RUN_MIGRATIONS=true` applies them at start-up (set in `render.yaml`). A database created before migrations existed is stamped, not rebuilt. A test fails if a model changes without a migration.
+- **AI usage.** `GET /api/ai/usage` shows per-provider calls, failures, speed and tokens (never prompt text).
+- **Scripts.** `scripts/time_extraction.py` (time spec reading step by step), `scripts/check_compare_risks.py` (what Compare shows for a set of gates), `scripts/vendor_mailbox.py` (play the supplier in a live test).
+- **Live test.** `LIVE_TEST.md` walks through a real-email test that cannot reach real suppliers.
+
+---
+
+## 8. Project layout
 
 ```
 backend/
   app/
-    main.py, api.py, config.py, db.py, models.py   FastAPI app, REST API, settings, schema
+    main.py, config.py, db.py, models.py           FastAPI app, settings, schema
+    api/          common, core, projects, documents, requirements, vendors, outreach, approvals,
+                  monitoring, selection, chat, approved, pipeline, gates, webhook, dev   REST API by area
     guardrails.py, security.py, audit.py           safety rules, security checks, audit log
-    llm.py                                         LLM pool (racing, tiers, cross-model checks)
+    filetypes.py, vision.py, llm.py                upload checks, photo/scan reading, LLM pool (racing, tiers, usage log)
+    migrate.py, migrations/                        Alembic migrations (run from code)
     graph/        orchestrator.py, checkpointer.py LangGraph project workflow + persistence
     workers/      graphs.py, scheduler.py          Agent 1 and Agent 2 + APScheduler
-    services/     requirements, vendors, vendor_quality, evaluation, outreach, responses,
-                  negotiation, selection, contracts, compliance, documents, chat, inbox,
-                  owner, manager_identity, maton_keys, approvals, blockers, guide, storage
+    services/     requirements, req_defaults, lots, vendors, vendor_quality, diligence, evaluation, outreach,
+                  responses, gates, negotiation, chasers, selection, decision_pack, contracts, compliance,
+                  documents, chat, inbox, owner, manager_identity, maton_keys, approvals, blockers, guide, storage
     integrations/ maton, agentmail, discovery, find_tender, companies_house, reevol
   static/         HTML dashboard served by FastAPI
-  tests/          43 tests (full workflow on SQLite, extraction verification, injection flag)
-  scripts/        manager_acceptance.py (end-to-end pump scenario), smoke_http.py
-Test-Documents/   sample pump specification (PDF and Markdown)
-DEPLOY.md, render.yaml, backend/Dockerfile
+  tests/          135 tests (full workflow on SQLite, questionnaire, negotiation, migrations, extraction verification)
+  scripts/        manager_acceptance.py, smoke_http.py, time_extraction.py, check_compare_risks.py, vendor_mailbox.py
+Test-Documents/   sample specifications (pump, biomethane centre, team requests)
+DEPLOY.md, LIVE_TEST.md, render.yaml, backend/Dockerfile
 ```
-`frontend/` is an earlier Next.js version and is no longer used.
+The old Next.js `frontend/` was removed; the dashboard is `backend/static`, served by the API.
 
 ---
 
-## 8. Behaviour without keys
+## 9. Behaviour without keys
 
 | Missing | Result |
 |---|---|
@@ -182,18 +238,20 @@ DEPLOY.md, render.yaml, backend/Dockerfile
 | `AGENTMAIL_API_KEY` | Manager messages go to `/api/dev/outbox` (dev mode) |
 | Google / Apollo keys | Discovery uses DuckDuckGo, OpenStreetMap, Find a Tender; vendors are never fabricated |
 
-## 9. Testing and known limits
+## 10. Testing and known limits
 
 ```powershell
 cd backend
-.venv\Scripts\python -m pytest -q                       # 43 tests
+.venv\Scripts\python -m pytest -q                       # 135 tests (about 1.5 minutes)
 .venv\Scripts\python scripts\manager_acceptance.py      # real spec PDF, 6 vendors, messy replies
 ```
 
-Known limits (see the review in the project history): Gmail via Maton and AgentMail confirmation have not run against live
-accounts, exchange rates are fixed indicative values, vendor due diligence (sanctions, certificate verification) is not built,
-there are no per-user accounts or roles yet, schema changes need Alembic before a live database is altered, and LLM-heavy runs
-take minutes. Test one real RFQ to yourself before using it with suppliers.
+Known limits: a real Gmail conversation (RFQ, quote, negotiation, PDF matrix, meeting request) was run once between two test accounts and
+passed after the fixes listed in the commit history; repeat `LIVE_TEST.md` with your own accounts before using it with suppliers. AgentMail
+confirmation codes have not run against a live mailbox. Exchange rates are fixed indicative values. Due diligence is a first screen (your own
+lists and Companies House), not a formal sanctions check. There are no per-user accounts or roles yet (one API token, one legal token). Supplier
+discovery depends on public search results. Reading a long specification takes 1 to 2 minutes when the AI providers answer, up to about 2.5
+minutes when one hangs.
 
 ### Extraction safety nets (`app/services/req_verify.py`)
 Every extraction, whichever reader produced it, goes through three checks: an **exact scan** (any source line with a number+unit or a
